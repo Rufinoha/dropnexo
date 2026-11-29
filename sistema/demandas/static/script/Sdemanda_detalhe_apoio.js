@@ -7,6 +7,8 @@
   let tabAtual = "conversa";
   let podeResponder = false;
   let podeFechar = false;
+  let podeEncaminharN2 = false;
+  let n2Perguntas = [];
   let ultimoChamado = null;
 
   function el(id) {
@@ -53,6 +55,8 @@
     if (btnResp) btnResp.hidden = !(tabAtual === "conversa" && podeResponder);
     const btnFecharCh = el("dem_apoio_btnFecharChamado");
     if (btnFecharCh) btnFecharCh.hidden = !podeFechar;
+    const btnN2 = el("dem_apoio_btnN2");
+    if (btnN2) btnN2.hidden = !podeEncaminharN2;
   }
 
   function htmlAnexosMsg(anexos) {
@@ -138,11 +142,15 @@
     box.innerHTML = lista
       .map((m) => {
         const tipo = (m.tipo_autor || "cliente").toLowerCase();
-        const cls = tipo === "agente" ? "dem-msg--agente" : "dem-msg--cliente";
+        let cls = "dem-msg--cliente";
+        if (tipo === "agente") cls = "dem-msg--agente";
+        else if (tipo === "interno" || tipo === "sistema") cls = "dem-msg--interno";
+        const fallback =
+          tipo === "agente" ? "Suporte" : tipo === "interno" || tipo === "sistema" ? "Equipe" : "Você";
         return (
           `<article class="dem-msg ${cls}">` +
           `<div class="dem-msg-top"><span class="dem-msg-autor">${esc(
-            m.nome_autor || (tipo === "agente" ? "Suporte" : "Você")
+            m.nome_autor || fallback
           )}</span>` +
           `<span class="dem-msg-data">${esc(fmtData(m.created_at))}</span></div>` +
           `<div class="dem-msg-corpo">${esc(m.corpo || "")}</div>` +
@@ -169,6 +177,8 @@
       chamadoUuid = j.uuid || chamadoUuid;
       podeResponder = !!j.pode_responder;
       podeFechar = !!j.pode_fechar;
+      podeEncaminharN2 = !!j.operador && !!j.pode_encaminhar_n2;
+      n2Perguntas = Array.isArray(j.n2_perguntas) ? j.n2_perguntas : [];
 
       if (el("id")) el("id").value = j.protocolo || "—";
       if (el("tituloPagina")) el("tituloPagina").textContent = j.titulo || "Chamado";
@@ -184,6 +194,14 @@
           j.operador && j.tenant_nome ? `${quem} · ${j.tenant_nome}` : quem;
       }
       if (el("dem_apoio_status")) el("dem_apoio_status").textContent = j.status_label || j.status || "—";
+
+      const nivelHs = String(j.nivel || "").toUpperCase();
+      const seloN2 = el("dem_seloN2");
+      if (seloN2) {
+        const comH74 = j.operador && (nivelHs === "N2" || nivelHs === "N3");
+        seloN2.hidden = !comH74;
+        if (comH74) seloN2.textContent = nivelHs === "N3" ? "Com a H74 (N3)" : "Com a H74 (N2)";
+      }
 
       const nav = el("dem_navStatus");
       if (nav) {
@@ -245,6 +263,82 @@
         Swal.close();
       } catch (_) {}
       Swal.fire("Erro", e.message || "Falha ao responder.", "error");
+    }
+  }
+
+  async function encaminharN2() {
+    if (!podeEncaminharN2) {
+      Swal.fire("Atenção", "Este chamado não pode ser encaminhado ao N2 agora.", "warning");
+      return;
+    }
+    const extras = (n2Perguntas || [])
+      .map((p, i) => {
+        const id = esc(p.id || `p${i + 1}`);
+        const texto = esc(p.texto || p.pergunta || `Pergunta ${i + 1}`);
+        return (
+          `<label class="swal2-label" style="display:block;text-align:left;margin:0.6rem 0 0.2rem">${texto}</label>` +
+          `<textarea id="sw_n2_q_${id}" class="swal2-textarea" maxlength="500" style="margin:0"></textarea>`
+        );
+      })
+      .join("");
+    const { value: form } = await Swal.fire({
+      title: "Encaminhar para a H74 (N2)",
+      html:
+        `<label class="swal2-label" style="display:block;text-align:left">O que o cliente pediu</label>` +
+        `<textarea id="sw_n2_pediu" class="swal2-textarea" maxlength="500" style="margin:0"></textarea>` +
+        `<label class="swal2-label" style="display:block;text-align:left;margin-top:0.6rem">O que já foi feito</label>` +
+        `<textarea id="sw_n2_feito" class="swal2-textarea" maxlength="500" style="margin:0"></textarea>` +
+        `<label class="swal2-label" style="display:block;text-align:left;margin-top:0.6rem">O que falta</label>` +
+        `<textarea id="sw_n2_falta" class="swal2-textarea" maxlength="500" style="margin:0"></textarea>` +
+        extras,
+      showCancelButton: true,
+      confirmButtonText: "Encaminhar",
+      cancelButtonText: "Cancelar",
+      confirmButtonColor: "#5b21b6",
+      focusConfirm: false,
+      preConfirm: () => {
+        const pediu = (document.getElementById("sw_n2_pediu")?.value || "").trim();
+        const feito = (document.getElementById("sw_n2_feito")?.value || "").trim();
+        const falta = (document.getElementById("sw_n2_falta")?.value || "").trim();
+        if (!pediu || !feito || !falta) {
+          Swal.showValidationMessage("Preencha os três campos obrigatórios.");
+          return false;
+        }
+        const respostas = {};
+        (n2Perguntas || []).forEach((p, i) => {
+          const id = p.id || `p${i + 1}`;
+          const v = (document.getElementById("sw_n2_q_" + id)?.value || "").trim();
+          if (v) respostas[id] = v.slice(0, 500);
+        });
+        return {
+          pediu: pediu.slice(0, 500),
+          feito: feito.slice(0, 500),
+          falta: falta.slice(0, 500),
+          respostas: Object.keys(respostas).length ? respostas : undefined,
+        };
+      },
+    });
+    if (!form) return;
+
+    Swal.fire({ title: "Encaminhando…", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+      const r = await fetch("/api/demandas/encaminhar-n2/" + refEncoded(), {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(form),
+      });
+      const j = await r.json().catch(() => ({}));
+      Swal.close();
+      if (!r.ok || !j.success) throw new Error(j.message || "Falha ao encaminhar.");
+      await Swal.fire("Encaminhado", j.message || "Chamado com a H74 (N2).", "success");
+      await carregar();
+      window.parent.postMessage({ grupo: "atualizarTabela", nivel: nivelModal }, window.location.origin);
+    } catch (e) {
+      try {
+        Swal.close();
+      } catch (_) {}
+      Swal.fire("Erro", e.message || "Falha ao encaminhar ao N2.", "error");
     }
   }
 
@@ -329,6 +423,7 @@
       if (window.GlobalUtils?.fecharJanelaApoio) GlobalUtils.fecharJanelaApoio(nivelModal);
     });
     el("dem_apoio_btnFecharChamado")?.addEventListener("click", fecharChamado);
+    el("dem_apoio_btnN2")?.addEventListener("click", encaminharN2);
     el("dem_apoio_btnResponder")?.addEventListener("click", responder);
     el("dem_btnResgatarAnexos")?.addEventListener("click", resgatarAnexosHs);
     el("dem_respostaAnexos")?.addEventListener("change", function () {

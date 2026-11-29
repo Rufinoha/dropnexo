@@ -274,6 +274,41 @@ def api_responder(ref: str):
         conn.close()
 
 
+@demandas_bp.post("/api/demandas/encaminhar-n2/<path:ref>")
+@login_obrigatorio()
+def api_encaminhar_n2(ref: str):
+    """Operador de suporte → HubSupport N2 (H74)."""
+    id_u, id_t = _ids_sessao()
+    if not id_u:
+        return jsonify(success=False, message="Sessão inválida."), 401
+    body = request.get_json(silent=True) or {}
+    conn = Var_ConectarBanco()
+    try:
+        from api.hubsupport.hubsupport_service import encaminhar_n2
+
+        result = encaminhar_n2(
+            conn,
+            id_u,
+            id_t,
+            ref,
+            pediu=body.get("pediu") or "",
+            feito=body.get("feito") or "",
+            falta=body.get("falta") or "",
+            respostas=body.get("respostas"),
+        )
+        conn.commit()
+        return jsonify(
+            success=True,
+            message="Chamado encaminhado à H74 (N2).",
+            **result,
+        )
+    except Exception as e:
+        conn.rollback()
+        return _json_erro(e)
+    finally:
+        conn.close()
+
+
 @demandas_bp.get("/api/demandas/anexo/<path:ref>/<path:nome>")
 @login_obrigatorio()
 def api_anexo_download(ref: str, nome: str):

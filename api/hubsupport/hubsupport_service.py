@@ -833,9 +833,39 @@ def detalhar_chamado(conn, id_usuario: int, id_tenant: int, external_id: str) ->
         ordenar_anexos_mais_recentes,
     )
 
+    operador = _operador_suporte(cur, id_usuario, id_tenant)
     thread = _listar_interacoes_cache(conn, external_id)
+    if not operador:
+        # Linhas internas (ex.: encaminhamento N2) só para a equipe de suporte.
+        thread = [
+            m
+            for m in thread
+            if str(m.get("tipo_autor") or "").lower() not in {"interno", "sistema"}
+        ]
     anexos_chamado = ordenar_anexos_mais_recentes(
         mesclar_anexos(consolidar_anexos_thread(thread), listar_anexos_disco(external_id))
+    )
+
+    nivel = None
+    n2_perguntas: list[dict] = []
+    if operador and _normalizar_status(status) not in STATUS_SEM_RESPOSTA:
+        client = HubSupportClient(conn=conn)
+        if client.configurado():
+            try:
+                rem = client.detalhar_chamado(external_id)
+                nivel = _extrair_nivel_hubsupport(rem)
+            except HubSupportError as e:
+                logger.info("HubSupport detalhe (nível) indisponível: %s", e)
+            try:
+                n2_perguntas = _perguntas_nivel_meta(client.meta_niveis(), "N2")
+            except HubSupportError as e:
+                logger.info("HubSupport meta (N2) indisponível: %s", e)
+
+    nivel_u = (nivel or "").upper()
+    pode_encaminhar_n2 = bool(
+        operador
+        and _normalizar_status(status) not in STATUS_SEM_RESPOSTA
+        and nivel_u not in {"N2", "N3"}
     )
 
     return {
@@ -853,7 +883,10 @@ def detalhar_chamado(conn, id_usuario: int, id_tenant: int, external_id: str) ->
         "pode_fechar": _normalizar_status(status) in ("em_atendimento", "em_andamento"),
         "solicitante_nome": solicitante_nome,
         "tenant_nome": row[8] or "",
-        "operador": _operador_suporte(cur, id_usuario, id_tenant),
+        "operador": operador,
+        "nivel": nivel_u or None,
+        "pode_encaminhar_n2": pode_encaminhar_n2,
+        "n2_perguntas": n2_perguntas,
         "data_abertura": _fmt_data_iso(row[6]),
         "data_ultima_interacao": _fmt_data_iso(row[7]),
         "interacoes": thread,
@@ -991,6 +1024,81 @@ def responder_chamado(
         _notificar_status_chamado(conn, external_id, "em_atendimento")
     _log_api(conn, "responder_chamado", True, external_id, 200)
     return {"ok": True, "external_id": external_id, "anexos": anexos_meta}
+
+
+def encaminhar_n2(
+    conn,
+    id_usuario: int,
+    id_tenant: int,
+    external_id: str,
+    *,
+    pediu: str,
+    feito: str,
+    falta: str,
+    respostas: dict | list | None = None,
+) -> dict:
+    """Operador de suporte encaminha o chamado ao N2 (H74) via HubSupport."""
+    external_id = (external_id or "").strip()
+    if not external_id.startswith(f"{PREFIX}:chamado:"):
+        external_id = external_id_chamado(external_id)
+
+    cur = conn.cursor()
+    if not _operador_suporte(cur, id_usuario, id_tenant):
+        raise HubSupportError("Apenas o operador de suporte pode encaminhar ao N2.", status_code=403)
+    if not _chamado_autorizado(conn, id_usuario, id_tenant, external_id):
+        raise HubSupportError("Chamado não encontrado ou acesso negado.", status_code=403)
+
+    pediu = (pediu or "").strip()[:500]
+    feito = (feito or "").strip()[:500]
+    falta = (falta or "").strip()[:500]
+    if not pediu or not feito or not falta:
+        raise HubSupportError(
+            "Preencha os três campos: o que o cliente pediu, o que já foi feito e o que falta.",
+            status_code=422,
+        )
+
+    from sistema.financeiro.comissao import nome_suporte_tenant
+
+    autor_nome = nome_suporte_tenant(cur, id_tenant, fallback=NOME_SUPORTE)
+    client = HubSupportClient(conn=conn)
+    try:
+        resp = client.mudar_nivel(
+            external_id,
+            "N2",
+            pediu,
+            feito,
+            falta,
+            respostas=respostas,
+            autor_nome=autor_nome,
+        )
+    except HubSupportError as e:
+        _log_api(conn, "encaminhar_n2", False, str(e), e.status_code)
+        raise
+
+    # Só após sucesso no HubSupport: log + linha interna (equipe).
+    _append_interacao_cache(
+        conn,
+        external_id,
+        {
+            "interacao_id": f"n2:{uuid.uuid4()}",
+            "tipo_autor": "interno",
+            "nome_autor": autor_nome,
+            "corpo": f"Encaminhado à H74 (N2): {falta}",
+        },
+    )
+    cur.execute(
+        """
+        UPDATE tbl_hubsupport_chamado
+        SET ultima_interacao_preview = %s,
+            ultima_interacao_em = NOW(),
+            atualizado_em = NOW()
+        WHERE external_id = %s
+        """,
+        (f"Encaminhado à H74 (N2): {falta}"[:240], external_id),
+    )
+    _log_api(conn, "encaminhar_n2", True, external_id, 200)
+    nivel = _extrair_nivel_hubsupport(resp if isinstance(resp, dict) else {}) or "N2"
+    return {"ok": True, "external_id": external_id, "nivel": nivel}
 
 
 def fechar_chamado(

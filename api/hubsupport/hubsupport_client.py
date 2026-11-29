@@ -187,6 +187,52 @@ class HubSupportClient:
             json_body=body,
         )
 
+    def meta_niveis(self) -> Any:
+        """GET meta — níveis e perguntas. Cache curto em memória (~60s)."""
+        agora = time.monotonic()
+        cached = getattr(HubSupportClient, "_meta_niveis_cache", None)
+        if (
+            isinstance(cached, dict)
+            and cached.get("data") is not None
+            and (agora - float(cached.get("at") or 0)) < 60
+        ):
+            return cached["data"]
+        data = self.request("GET", "meta", timeout=15, max_retries=2)
+        HubSupportClient._meta_niveis_cache = {"at": agora, "data": data}
+        return data
+
+    def mudar_nivel(
+        self,
+        chamado_external_id: str,
+        nivel: str,
+        pediu: str,
+        feito: str,
+        falta: str,
+        *,
+        respostas: dict | list | None = None,
+        autor_nome: str | None = None,
+    ) -> Any:
+        from urllib.parse import quote
+
+        ref = quote(chamado_external_id, safe="")
+        body: dict[str, Any] = {
+            "nivel": str(nivel or "").strip(),
+            "pediu": str(pediu or "").strip()[:500],
+            "feito": str(feito or "").strip()[:500],
+            "falta": str(falta or "").strip()[:500],
+        }
+        if respostas is not None:
+            body["respostas"] = respostas
+        if autor_nome:
+            body["autor_nome"] = str(autor_nome).strip()[:120]
+        return self.request(
+            "POST",
+            f"chamados/{ref}/nivel",
+            json_body=body,
+            timeout=30,
+            max_retries=2,
+        )
+
     def fechar_chamado(self, chamado_external_id: str) -> Any:
         """Encerra o chamado no HubSupport (POST …/fechar)."""
         from urllib.parse import quote
