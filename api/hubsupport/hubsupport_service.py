@@ -100,17 +100,89 @@ def _log_api(conn, operacao: str, sucesso: bool, mensagem: str = "", http_status
 def _extrair_hubsupport_id(resposta: dict) -> str | None:
     if not isinstance(resposta, dict):
         return None
-    for key in ("id", "hubsupport_id", "chamado_id"):
+    for key in ("interacao_id", "id", "hubsupport_id", "chamado_id"):
         val = resposta.get(key)
-        if val is not None:
-            return str(val)
+        if val is not None and str(val).strip():
+            return str(val).strip()
     data = resposta.get("data")
     if isinstance(data, dict):
-        for key in ("id", "hubsupport_id", "chamado_id"):
+        for key in ("interacao_id", "id", "hubsupport_id", "chamado_id"):
             val = data.get(key)
-            if val is not None:
-                return str(val)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        interacao = data.get("interacao")
+        if isinstance(interacao, dict):
+            for key in ("interacao_id", "id"):
+                val = interacao.get(key)
+                if val is not None and str(val).strip():
+                    return str(val).strip()
     return None
+
+
+def _extrair_nivel_hubsupport(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    for fonte in (payload, payload.get("data") if isinstance(payload.get("data"), dict) else {}):
+        if not isinstance(fonte, dict):
+            continue
+        for key in ("nivel", "nivel_atual", "level"):
+            val = fonte.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip().upper()
+        chamado = fonte.get("chamado")
+        if isinstance(chamado, dict):
+            for key in ("nivel", "nivel_atual", "level"):
+                val = chamado.get(key)
+                if val is not None and str(val).strip():
+                    return str(val).strip().upper()
+    return None
+
+
+def _perguntas_nivel_meta(meta: Any, nivel: str = "N2") -> list[dict]:
+    """Extrai perguntas do GET /meta para um nível (formato flexível)."""
+    if not isinstance(meta, dict):
+        return []
+    nivel_u = (nivel or "N2").strip().upper()
+    candidatos: list[Any] = []
+    data = meta.get("data") if isinstance(meta.get("data"), dict) else meta
+    if isinstance(data, dict):
+        niveis = data.get("niveis") or data.get("levels") or data.get("niveis_atendimento")
+        if isinstance(niveis, list):
+            for item in niveis:
+                if not isinstance(item, dict):
+                    continue
+                codigo = str(
+                    item.get("codigo") or item.get("nivel") or item.get("id") or ""
+                ).strip().upper()
+                if codigo == nivel_u:
+                    candidatos.append(item.get("perguntas") or item.get("questions") or [])
+        elif isinstance(niveis, dict):
+            bloco = niveis.get(nivel_u) or niveis.get(nivel_u.lower())
+            if isinstance(bloco, dict):
+                candidatos.append(bloco.get("perguntas") or bloco.get("questions") or [])
+            elif isinstance(bloco, list):
+                candidatos.append(bloco)
+        bloco_dir = data.get(nivel_u) or data.get(nivel_u.lower())
+        if isinstance(bloco_dir, dict):
+            candidatos.append(bloco_dir.get("perguntas") or bloco_dir.get("questions") or [])
+        elif isinstance(bloco_dir, list):
+            candidatos.append(bloco_dir)
+    out: list[dict] = []
+    for lista in candidatos:
+        if not isinstance(lista, list):
+            continue
+        for i, p in enumerate(lista):
+            if isinstance(p, str) and p.strip():
+                out.append({"id": f"p{i+1}", "texto": p.strip()[:300]})
+            elif isinstance(p, dict):
+                texto = str(p.get("texto") or p.get("pergunta") or p.get("label") or "").strip()
+                if not texto:
+                    continue
+                pid = str(p.get("id") or p.get("codigo") or f"p{i+1}").strip()[:40]
+                out.append({"id": pid, "texto": texto[:300]})
+        if out:
+            break
+    return out
 
 
 def _salvar_map(
@@ -839,7 +911,16 @@ def responder_chamado(
 
     if corpo:
         try:
-            resp = client.criar_interacao(external_id, corpo)
+            if operador:
+                resp = client.criar_interacao(
+                    external_id,
+                    corpo,
+                    papel="suporte",
+                    autor_nome=nome_autor,
+                    proximo_status="aguardando_cliente",
+                )
+            else:
+                resp = client.criar_interacao(external_id, corpo)
         except HubSupportError as e:
             _log_api(conn, "responder_chamado", False, str(e), e.status_code)
             raise
@@ -857,12 +938,19 @@ def responder_chamado(
         _log_api(conn, "anexo_chamado", False, str(e), e.status_code)
         raise
 
+    hs_id = _extrair_hubsupport_id(resp if isinstance(resp, dict) else {})
+    if not hs_id:
+        # Sem id externo, o webhook não consegue deduplicar — gera id estável local.
+        hs_id = str(uuid.uuid4())
+        logger.warning(
+            "HubSupport não devolveu interacao_id ao responder %s; usando id local.",
+            external_id,
+        )
     _append_interacao_cache(
         conn,
         external_id,
         {
-            "interacao_id": _extrair_hubsupport_id(resp if isinstance(resp, dict) else {})
-            or str(uuid.uuid4()),
+            "interacao_id": hs_id,
             "tipo_autor": tipo_autor,
             "nome_autor": nome_autor,
             "corpo": corpo,
@@ -882,7 +970,8 @@ def responder_chamado(
     if status_antes in STATUS_SEM_RESPOSTA:
         status_novo = status_antes
     elif operador:
-        status_novo = "em_atendimento"
+        # Espelha o padrão do HubSupport (papel suporte → aguardando_cliente).
+        status_novo = "aguardando_cliente"
     elif status_antes == "aberto":
         status_novo = "aberto"
     else:
@@ -1140,11 +1229,12 @@ def processar_webhook(
     )
 
     if evento == "chamado.interacao.criada":
-        tipo_autor = str(data.get("tipo_autor") or "").lower()
+        tipo_autor = str(data.get("tipo_autor") or data.get("papel") or "").lower()
         corpo = (data.get("corpo") or "").strip()
         if tipo_autor == "cliente":
             return {"message": "Interação de cliente ignorada (origem local).", "evento": evento}
-        if tipo_autor != "agente" or not ext:
+        # "suporte" = operador DropNexo / equipe HubSupport (mesmo papel agente no cache).
+        if tipo_autor not in {"agente", "suporte"} or not ext:
             return {"message": "Interação ignorada.", "evento": evento}
         cur = conn.cursor()
         cur.execute("SELECT 1 FROM tbl_hubsupport_chamado WHERE external_id = %s LIMIT 1", (ext,))
@@ -1177,6 +1267,8 @@ def processar_webhook(
         if not corpo and not anexos_meta:
             return {"message": "Interação sem conteúdo.", "evento": evento}
 
+        # Dedup: se já gravamos localmente com o mesmo interacao_id (resposta do operador),
+        # _append_interacao_cache só atualiza anexos/corpo — não cria bolha duplicada.
         _append_interacao_cache(
             conn,
             ext,
@@ -1189,10 +1281,16 @@ def processar_webhook(
                 "anexos": anexos_meta,
             },
         )
+        status_wh = (
+            data.get("status")
+            or data.get("novo_status")
+            or data.get("proximo_status")
+            or "em_atendimento"
+        )
         _atualizar_chamado_webhook(
             conn,
             ext,
-            status="em_atendimento",
+            status=status_wh,
             protocolo=data.get("protocolo"),
             preview=corpo or (anexos_meta[0].get("nome") if anexos_meta else None),
             preservar_aguardando_suporte=False,

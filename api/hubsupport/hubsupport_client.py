@@ -162,14 +162,29 @@ class HubSupportClient:
         ref = quote(chamado_external_id, safe="")
         return self.request("GET", f"chamados/{ref}", timeout=20, max_retries=2)
 
-    def criar_interacao(self, chamado_external_id: str, corpo: str) -> Any:
+    def criar_interacao(
+        self,
+        chamado_external_id: str,
+        corpo: str,
+        *,
+        papel: str | None = None,
+        autor_nome: str | None = None,
+        proximo_status: str | None = None,
+    ) -> Any:
         from urllib.parse import quote
 
         ref = quote(chamado_external_id, safe="")
+        body: dict[str, Any] = {"corpo": corpo}
+        if papel:
+            body["papel"] = str(papel).strip()
+        if autor_nome:
+            body["autor_nome"] = str(autor_nome).strip()[:120]
+        if proximo_status:
+            body["proximo_status"] = str(proximo_status).strip()
         return self.request(
             "POST",
             f"chamados/{ref}/interacoes",
-            json_body={"corpo": corpo},
+            json_body=body,
         )
 
     def fechar_chamado(self, chamado_external_id: str) -> Any:
