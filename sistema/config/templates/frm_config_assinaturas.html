@@ -3,7 +3,7 @@
 {% set nav_ativo = 'config' %}
 {% block topbar_title %}Assinaturas e faturamento{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_assinaturas.css') }}?v=19" />
+<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_assinaturas.css') }}?v=20" />
 {% endblock %}
 {% block content %}
 <div class="Cl_ContainerApoio cl-page-principal Asf_Wrap">
@@ -11,8 +11,8 @@
     <div>
       <h2>Assinaturas e faturamento</h2>
       <p class="cl-page-desc">
-        Visão do dono da plataforma: pagamentos, notas fiscais, assinantes ativos,
-        inadimplência, bloqueios MED, conciliação Efí e cancelamentos do mês.
+        Visão do dono da plataforma: cobranças do mês, pagamentos, notas fiscais, assinantes ativos,
+        inadimplência, bloqueios MED, conciliação Efí e cancelamentos.
       </p>
     </div>
     <button type="button" class="Cl_BtnCancelar" id="asf_btnAtualizar">Atualizar</button>
@@ -24,6 +24,7 @@
 
   <nav class="Asf_Tabs" role="tablist" aria-label="Seções do painel">
     <button type="button" class="Asf_Tab is-active" data-tab="faturamento" role="tab" aria-selected="true">Faturamento</button>
+    <button type="button" class="Asf_Tab" data-tab="cobrancas" role="tab" aria-selected="false">Cobranças</button>
     <button type="button" class="Asf_Tab" data-tab="nota-fiscal" role="tab" aria-selected="false">Nota fiscal</button>
     <button type="button" class="Asf_Tab" data-tab="ativos" role="tab" aria-selected="false">Ativos</button>
     <button type="button" class="Asf_Tab" data-tab="inadimplencia" role="tab" aria-selected="false">Inadimplência</button>
@@ -33,6 +34,69 @@
   </nav>
 
   <p class="Asf_Status" id="asf_status">Carregando…</p>
+
+  <section class="Asf_Panel" id="asf_tab_cobrancas" data-tab-panel="cobrancas" role="tabpanel" hidden>
+    <div class="Asf_Filtros">
+      <div class="form-campo">
+        <label for="asf_mes_cob">Mês da cobrança</label>
+        <select id="asf_mes_cob">
+          <option value="1">Janeiro</option>
+          <option value="2">Fevereiro</option>
+          <option value="3">Março</option>
+          <option value="4">Abril</option>
+          <option value="5">Maio</option>
+          <option value="6">Junho</option>
+          <option value="7">Julho</option>
+          <option value="8">Agosto</option>
+          <option value="9">Setembro</option>
+          <option value="10">Outubro</option>
+          <option value="11">Novembro</option>
+          <option value="12">Dezembro</option>
+        </select>
+      </div>
+      <div class="form-campo">
+        <label for="asf_ano_cob">Ano</label>
+        <select id="asf_ano_cob"></select>
+      </div>
+      <div class="form-campo">
+        <label for="asf_cob_busca">Buscar tenant</label>
+        <input type="search" id="asf_cob_busca" placeholder="Nome, slug ou #id…" autocomplete="off" />
+      </div>
+      <p class="Asf_FiltroHint">
+        Planos ativos × fatura do mês (Efí recorrente, Pix/boleto e cartão).
+        Cartão cobra na data de vencimento; se a assinatura Efí existir e ainda não houver fatura local, aparece como não emitida.
+      </p>
+    </div>
+    <div class="Asf_Kpis" id="asf_cob_kpis"></div>
+    <div class="Asf_Card">
+      <div class="Asf_CardHead">
+        <h3>Cobranças do mês</h3>
+        <span class="Asf_Hint" id="asf_cob_hint">—</span>
+      </div>
+      <div class="Asf_TabelaWrap">
+        <table class="Asf_Tabela Asf_Tabela--cobrancas">
+          <thead>
+            <tr>
+              <th>Tenant</th>
+              <th>Plano</th>
+              <th>Adesão</th>
+              <th>Forma</th>
+              <th>Valor plano</th>
+              <th>Cupom + validade</th>
+              <th>Cobrança enviada</th>
+              <th>Valor cobrado</th>
+              <th>Vencimento</th>
+              <th>Status pagamento</th>
+              <th class="Asf_ColAcoes">Ações</th>
+            </tr>
+          </thead>
+          <tbody id="asf_cob_tbody">
+            <tr><td colspan="11" class="Asf_Empty">Carregando…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
 
   <section class="Asf_Panel" id="asf_tab_ativos" data-tab-panel="ativos" role="tabpanel" hidden>
     <div class="Asf_Kpis" id="asf_ativas_kpis"></div>
@@ -534,5 +598,5 @@
   "apiAnexarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
   "apiBaixarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/"
 } | tojson }}</script>
-<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=19"></script>
+<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=20"></script>
 {% endblock %}

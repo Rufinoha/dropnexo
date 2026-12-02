@@ -111,6 +111,222 @@ def _prazo_beneficio(cupom: dict | None, restantes, periodo: str) -> str:
     return f"{n} {und} restante" if n == 1 else f"{n} {und} restantes"
 
 
+STATUS_COBRANCA_LABEL = {
+    "pendente": "Pendente",
+    "vencido": "Vencido",
+    "pago": "Pago",
+    "bloqueado": "Bloqueado (MED)",
+    "cancelado": "Cancelado",
+}
+
+
+def _score_fatura_mes(row: tuple, ref_prefix: str) -> tuple:
+    """Prioriza fatura do mês: ref exata > vencimento > criação; evita cancelada."""
+    referencia = str(row[2] or "")
+    status = str(row[3] or "").lower()
+    venc = row[6]
+    criado = row[8]
+    efi = str(row[9] or "").strip()
+    score = 0
+    if status == "cancelado":
+        score -= 100
+    if referencia.startswith(ref_prefix):
+        score += 50
+    if venc is not None:
+        score += 20
+    if criado is not None:
+        score += 5
+    if efi:
+        score += 10
+    if status == "pago":
+        score += 3
+    elif status in ("pendente", "vencido", "bloqueado"):
+        score += 2
+    fid = int(row[1] or 0)
+    return (score, fid)
+
+
+def _montar_cobrancas_mes(
+    cur,
+    ativas: list[dict],
+    *,
+    ano: int,
+    mes: int,
+) -> dict[str, Any]:
+    """Planos ativos × cobrança emitida no mês (tbl_fatura / Efí)."""
+    ref_prefix = f"{ano:04d}-{mes:02d}"
+    ids = [int(a["id_tenant"]) for a in ativas]
+    por_tenant: dict[int, tuple] = {}
+    if ids:
+        try:
+            cur.execute("SAVEPOINT sp_asf_cobrancas")
+            cur.execute(
+                """
+                SELECT
+                  f.id_tenant, f.id, f.referencia, f.status, f.forma_pagamento,
+                  f.valor_centavos, f.vencimento_em, f.pago_em, f.criado_em,
+                  COALESCE(f.efi_charge_id, ''), COALESCE(f.efi_txid, ''),
+                  COALESCE(f.cupom_codigo, '')
+                FROM tbl_fatura f
+                WHERE f.id_tenant = ANY(%s)
+                  AND f.status IS DISTINCT FROM 'cancelado'
+                  AND (
+                    f.referencia LIKE %s
+                    OR (
+                      f.vencimento_em IS NOT NULL
+                      AND EXTRACT(YEAR FROM f.vencimento_em)::int = %s
+                      AND EXTRACT(MONTH FROM f.vencimento_em)::int = %s
+                    )
+                    OR (
+                      f.criado_em IS NOT NULL
+                      AND EXTRACT(YEAR FROM f.criado_em)::int = %s
+                      AND EXTRACT(MONTH FROM f.criado_em)::int = %s
+                    )
+                  )
+                ORDER BY f.id_tenant ASC, f.id DESC
+                """,
+                (ids, f"{ref_prefix}%", ano, mes, ano, mes),
+            )
+            for row in cur.fetchall():
+                tid = int(row[0])
+                atual = por_tenant.get(tid)
+                if atual is None or _score_fatura_mes(row, ref_prefix) > _score_fatura_mes(
+                    atual, ref_prefix
+                ):
+                    por_tenant[tid] = row
+            cur.execute("RELEASE SAVEPOINT sp_asf_cobrancas")
+        except Exception:
+            _rollback_sp(cur, "sp_asf_cobrancas")
+            por_tenant = {}
+
+    itens: list[dict] = []
+    qtd_enviadas = 0
+    qtd_pendentes = 0
+    qtd_pagas = 0
+    qtd_sem = 0
+    valor_cobrado = 0
+    valor_pago = 0
+
+    for a in ativas:
+        tid = int(a["id_tenant"])
+        row = por_tenant.get(tid)
+        cortesia = bool(a.get("eh_cortesia") or a.get("eh_fundador"))
+        esperado = int(a.get("cobrado_beneficio_centavos") or a.get("ciclo_centavos") or 0)
+        cupom_txt = a.get("beneficio") or "—"
+        prazo = a.get("beneficio_prazo") or "—"
+        if cupom_txt == "—" and prazo == "—":
+            cupom_validade = "—"
+        elif prazo and prazo != "—":
+            cupom_validade = f"{cupom_txt} · {prazo}" if cupom_txt != "—" else prazo
+        else:
+            cupom_validade = cupom_txt
+
+        item = {
+            "id_tenant": tid,
+            "nome": a.get("nome") or f"Tenant #{tid}",
+            "slug": a.get("slug") or "",
+            "plano": a.get("plano") or "",
+            "plano_label": a.get("plano_label") or a.get("plano") or "—",
+            "inicio_cobranca": a.get("inicio_cobranca"),
+            "inicio_cobranca_br": a.get("inicio_cobranca_br") or "—",
+            "forma_pagamento": a.get("forma_pagamento") or "",
+            "forma_label": a.get("forma_label") or "—",
+            "valor_plano_centavos": esperado,
+            "valor_plano": a.get("cobrado_beneficio") or a.get("ciclo") or _fmt_reais(esperado),
+            "cupom_validade": cupom_validade,
+            "beneficio": cupom_txt,
+            "beneficio_prazo": prazo,
+            "eh_cortesia": cortesia,
+            "recorrencia_efi": bool(a.get("recorrencia_efi")),
+            "efi_subscription_id": a.get("efi_subscription_id") or "",
+            "periodicidade": a.get("periodicidade") or "mensal",
+            "periodicidade_label": a.get("periodicidade_label") or "",
+            "cobranca_enviada": False,
+            "cobranca_enviada_label": "Não",
+            "id_fatura": None,
+            "referencia": "",
+            "valor_cobrado_centavos": None,
+            "valor_cobrado": "—",
+            "vencimento_em": None,
+            "vencimento_br": "—",
+            "pago_em": None,
+            "pago_br": "—",
+            "status": "",
+            "status_label": "—",
+            "status_grupo": "",
+            "efi_charge_id": "",
+        }
+
+        if row:
+            status = str(row[3] or "").lower()
+            valor = int(row[5] or 0)
+            forma_f = (row[4] or "").strip().lower()
+            efi_charge = str(row[9] or "").strip()
+            item.update(
+                {
+                    "cobranca_enviada": True,
+                    "cobranca_enviada_label": "Sim",
+                    "id_fatura": int(row[1]),
+                    "referencia": str(row[2] or ""),
+                    "valor_cobrado_centavos": valor,
+                    "valor_cobrado": _fmt_reais(valor),
+                    "vencimento_em": _fmt_data(row[6]),
+                    "vencimento_br": _fmt_data_br(row[6]),
+                    "pago_em": _fmt_data(row[7]),
+                    "pago_br": _fmt_data_br(row[7]),
+                    "status": status,
+                    "status_label": STATUS_COBRANCA_LABEL.get(status, status or "—"),
+                    "status_grupo": status,
+                    "efi_charge_id": efi_charge,
+                    "forma_pagamento": forma_f or item["forma_pagamento"],
+                    "forma_label": FORMA_LABEL.get(forma_f, item["forma_label"])
+                    if forma_f
+                    else item["forma_label"],
+                }
+            )
+            qtd_enviadas += 1
+            valor_cobrado += valor
+            if status == "pago":
+                qtd_pagas += 1
+                valor_pago += valor
+            elif status in ("pendente", "vencido", "bloqueado"):
+                qtd_pendentes += 1
+        else:
+            if cortesia and esperado <= 0:
+                item["cobranca_enviada_label"] = "N/A"
+                item["status_label"] = "Cortesia"
+                item["status_grupo"] = "cortesia"
+            else:
+                qtd_sem += 1
+                # Cartão recorrente Efí: ainda sem fatura local neste mês
+                if item["forma_pagamento"] in ("cartao", "credit_card") and item["recorrencia_efi"]:
+                    item["status_label"] = "Aguardando ciclo"
+                else:
+                    item["status_label"] = "Não emitida"
+
+        itens.append(item)
+
+    return {
+        "filtros": {
+            "ano": ano,
+            "mes": mes,
+            "mes_label": f"{mes:02d}/{ano}",
+        },
+        "resumo": {
+            "qtd_ativos": len(itens),
+            "qtd_enviadas": qtd_enviadas,
+            "qtd_sem_cobranca": qtd_sem,
+            "qtd_pagas": qtd_pagas,
+            "qtd_abertas": qtd_pendentes,
+            "valor_cobrado_centavos": valor_cobrado,
+            "valor_cobrado": _fmt_reais(valor_cobrado),
+            "valor_pago_centavos": valor_pago,
+            "valor_pago": _fmt_reais(valor_pago),
+        },
+        "itens": itens,
+    }
+
+
 def _enriquecer_beneficios(cur, ativas: list[dict]) -> None:
     """Cupom, Fornecedor Fundador, valor a cobrar e se a Efí já gerou cobrança."""
     if not ativas:
@@ -1228,7 +1444,14 @@ def painel_assinaturas(
         valor_bloq = valor_efi
 
     pago_ano_centavos = sum(x["pago_centavos"] for x in serie_ano)
+    cobrancas_mes = _montar_cobrancas_mes(
+        cur,
+        ativas_pagantes + ativas_cortesia,
+        ano=ano_sel,
+        mes=mes_sel,
+    )
     return {
+        "cobrancas": cobrancas_mes,
         "ativas": {
             "resumo": {
                 "qtd": len(ativas_pagantes),

@@ -8,6 +8,7 @@
   let filtroMes = hoje.getMonth() + 1;
   let filtroAno = hoje.getFullYear();
   let filtroAtivasBusca = "";
+  let filtroCobBusca = "";
   let filtroFatBusca = "";
   let filtroNfBusca = "";
   let filtroNfStatus = "sem";
@@ -113,7 +114,7 @@
 
   function preencherAnos() {
     const y0 = hoje.getFullYear();
-    ["asf_ano", "asf_ano_cx", "asf_ano_nf", "asf_ano_cancel"].forEach((id) => {
+    ["asf_ano", "asf_ano_cob", "asf_ano_cx", "asf_ano_nf", "asf_ano_cancel"].forEach((id) => {
       const sel = el(id);
       if (!sel || sel.options.length) return;
       for (let y = y0 + 1; y >= y0 - 5; y--) {
@@ -124,26 +125,26 @@
       }
       sel.value = String(filtroAno);
     });
-    ["asf_mes", "asf_mes_cx", "asf_mes_nf", "asf_mes_cancel"].forEach((id) => {
+    ["asf_mes", "asf_mes_cob", "asf_mes_cx", "asf_mes_nf", "asf_mes_cancel"].forEach((id) => {
       const mes = el(id);
       if (mes) mes.value = String(filtroMes);
     });
   }
 
   function syncFiltroSelects() {
-    ["asf_mes", "asf_mes_cx", "asf_mes_nf", "asf_mes_cancel"].forEach((id) => {
+    ["asf_mes", "asf_mes_cob", "asf_mes_cx", "asf_mes_nf", "asf_mes_cancel"].forEach((id) => {
       const n = el(id);
       if (n) n.value = String(filtroMes);
     });
-    ["asf_ano", "asf_ano_cx", "asf_ano_nf", "asf_ano_cancel"].forEach((id) => {
+    ["asf_ano", "asf_ano_cob", "asf_ano_cx", "asf_ano_nf", "asf_ano_cancel"].forEach((id) => {
       const n = el(id);
       if (n) n.value = String(filtroAno);
     });
   }
 
   function lerFiltros() {
-    let mesSrc = el("asf_mes")?.value || el("asf_mes_cx")?.value || el("asf_mes_nf")?.value;
-    let anoSrc = el("asf_ano")?.value || el("asf_ano_cx")?.value || el("asf_ano_nf")?.value;
+    let mesSrc = el("asf_mes")?.value || el("asf_mes_cob")?.value || el("asf_mes_cx")?.value || el("asf_mes_nf")?.value;
+    let anoSrc = el("asf_ano")?.value || el("asf_ano_cob")?.value || el("asf_ano_cx")?.value || el("asf_ano_nf")?.value;
     if (tabAtual === "conciliacao") {
       mesSrc = el("asf_mes_cx")?.value || mesSrc;
       anoSrc = el("asf_ano_cx")?.value || anoSrc;
@@ -153,6 +154,9 @@
     } else if (tabAtual === "faturamento") {
       mesSrc = el("asf_mes")?.value || mesSrc;
       anoSrc = el("asf_ano")?.value || anoSrc;
+    } else if (tabAtual === "cobrancas") {
+      mesSrc = el("asf_mes_cob")?.value || mesSrc;
+      anoSrc = el("asf_ano_cob")?.value || anoSrc;
     } else if (tabAtual === "cancelados") {
       mesSrc = el("asf_mes_cancel")?.value || mesSrc;
       anoSrc = el("asf_ano_cancel")?.value || anoSrc;
@@ -161,6 +165,7 @@
     filtroAno = parseInt(anoSrc || filtroAno, 10) || filtroAno;
     syncFiltroSelects();
     filtroAtivasBusca = (el("asf_ativas_busca")?.value || "").trim().toLowerCase();
+    filtroCobBusca = (el("asf_cob_busca")?.value || "").trim().toLowerCase();
     filtroFatBusca = (el("asf_fat_busca")?.value || "").trim().toLowerCase();
     filtroNfBusca = (el("asf_nf_busca")?.value || "").trim().toLowerCase();
     filtroNfStatus = (el("asf_nf_status")?.value || "").trim().toLowerCase();
@@ -172,6 +177,88 @@
     const slug = String(item.slug || "").toLowerCase();
     const id = String(item.id_tenant || "");
     return nome.includes(q) || slug.includes(q) || id === q;
+  }
+
+  function renderCobrancas(data) {
+    const f = data?.filtros || {};
+    if (f.mes) filtroMes = Number(f.mes);
+    if (f.ano) filtroAno = Number(f.ano);
+    syncFiltroSelects();
+    const mesLbl = f.mes_label || `${String(filtroMes).padStart(2, "0")}/${filtroAno}`;
+    const r = data?.resumo || {};
+    const boxKpi = el("asf_cob_kpis");
+    if (boxKpi) {
+      boxKpi.innerHTML = kpisHtml([
+        { label: "Planos ativos", value: String(r.qtd_ativos ?? 0) },
+        { label: "Cobrança enviada", value: String(r.qtd_enviadas ?? 0), cls: "is-ok" },
+        { label: "Sem cobrança", value: String(r.qtd_sem_cobranca ?? 0), cls: "is-warn" },
+        { label: "Pagas no mês", value: `${r.qtd_pagas ?? 0} · ${r.valor_pago || "R$ 0,00"}`, cls: "is-ok" },
+      ]);
+    }
+    const all = data?.itens || [];
+    const itens = all.filter((a) => matchBusca(a, filtroCobBusca));
+    const hint = el("asf_cob_hint");
+    if (hint) {
+      hint.textContent = all.length
+        ? filtroCobBusca
+          ? `${itens.length} de ${all.length} · competência ${mesLbl}`
+          : `${all.length} ativo(s) · ${r.qtd_enviadas ?? 0} com cobrança em ${mesLbl}`
+        : `Nenhum plano ativo · ${mesLbl}`;
+    }
+    const tb = el("asf_cob_tbody");
+    if (!tb) return;
+    if (!itens.length) {
+      tb.innerHTML = emptyRow(
+        11,
+        filtroCobBusca ? "Nenhum tenant encontrado com essa busca." : "Nenhum plano ativo para cruzar cobranças."
+      );
+      return;
+    }
+    tb.innerHTML = itens
+      .map((a) => {
+        const enviada = !!a.cobranca_enviada;
+        const envLabel = a.cobranca_enviada_label || (enviada ? "Sim" : "Não");
+        let envCls = "is-pendente";
+        if (envLabel === "Sim") envCls = "is-pago";
+        else if (envLabel === "N/A") envCls = "is-starter";
+        else envCls = "is-vencido";
+        const stGrupo = String(a.status_grupo || a.status || "").toLowerCase();
+        let stCls = "is-pendente";
+        if (stGrupo === "pago") stCls = "is-pago";
+        else if (stGrupo === "bloqueado") stCls = "is-bloqueado";
+        else if (stGrupo === "cancelado") stCls = "is-cancelado";
+        else if (stGrupo === "vencido" || envLabel === "Não") stCls = "is-vencido";
+        else if (stGrupo === "cortesia") stCls = "is-starter";
+        const menu =
+          a.id_fatura != null
+            ? btnMenuFatura({
+                ...a,
+                lembrete_rotulo: "",
+                status_grupo: a.status_grupo || a.status,
+                status_label: a.status_label,
+              })
+            : "—";
+        const formaExtra =
+          a.forma_pagamento === "cartao" || a.forma_pagamento === "credit_card"
+            ? a.recorrencia_efi
+              ? `<div class="Asf_Muted">Efí recorrente</div>`
+              : `<div class="Asf_Muted">Cartão</div>`
+            : "";
+        return `<tr>
+          <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)}${a.slug ? " · " + esc(a.slug) : ""}</div></td>
+          <td>${esc(a.plano_label)}${a.periodicidade_label ? `<div class="Asf_Muted">${esc(a.periodicidade_label)}</div>` : ""}</td>
+          <td>${esc(a.inicio_cobranca_br || "—")}</td>
+          <td>${esc(a.forma_label || "—")}${formaExtra}</td>
+          <td><strong>${esc(a.valor_plano || "—")}</strong></td>
+          <td>${esc(a.cupom_validade || "—")}</td>
+          <td><span class="Asf_Badge ${envCls}">${esc(envLabel)}</span></td>
+          <td>${esc(a.valor_cobrado || "—")}</td>
+          <td>${esc(a.vencimento_br || "—")}</td>
+          <td><span class="Asf_Badge ${stCls}">${esc(a.status_label || "—")}</span></td>
+          <td class="Asf_ColAcoes">${menu}</td>
+        </tr>`;
+      })
+      .join("");
   }
 
   function renderAtivas(data) {
@@ -827,6 +914,7 @@
   function renderAll(j) {
     cache = j;
     lerFiltros();
+    renderCobrancas(j.cobrancas);
     renderAtivas(j.ativas);
     renderInad(j.inadimplencia);
     renderBloq(j.bloqueados);
@@ -840,6 +928,7 @@
   function rerenderLocal() {
     if (!cache) return;
     lerFiltros();
+    renderCobrancas(cache.cobrancas);
     renderAtivas(cache.ativas);
     renderConciliacao(cache.conciliacao);
     renderFat(cache.faturamento);
@@ -1324,6 +1413,8 @@
     );
     el("asf_mes")?.addEventListener("change", carregar);
     el("asf_ano")?.addEventListener("change", carregar);
+    el("asf_mes_cob")?.addEventListener("change", carregar);
+    el("asf_ano_cob")?.addEventListener("change", carregar);
     el("asf_mes_cx")?.addEventListener("change", carregar);
     el("asf_ano_cx")?.addEventListener("change", carregar);
     el("asf_mes_nf")?.addEventListener("change", carregar);
@@ -1331,6 +1422,10 @@
     el("asf_mes_cancel")?.addEventListener("change", carregar);
     el("asf_ano_cancel")?.addEventListener("change", carregar);
     el("asf_btnSyncEfi")?.addEventListener("click", sincronizarEfi);
+    el("asf_cob_busca")?.addEventListener("input", () => {
+      filtroCobBusca = (el("asf_cob_busca")?.value || "").trim().toLowerCase();
+      if (cache) renderCobrancas(cache.cobrancas);
+    });
     el("asf_ativas_busca")?.addEventListener("input", () => {
       filtroAtivasBusca = (el("asf_ativas_busca")?.value || "").trim().toLowerCase();
       if (cache) renderAtivas(cache.ativas);

@@ -197,6 +197,7 @@
 }
 
 .Asf_Tabela--compact { min-width: 360px; }
+.Asf_Tabela--cobrancas { min-width: 1180px; }
 
 .Asf_Badge {
   display: inline-block;
