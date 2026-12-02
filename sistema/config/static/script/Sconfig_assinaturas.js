@@ -996,17 +996,29 @@
   function formatarMigracao(j) {
     const linhas = [
       j.dry_run ? "DRY-RUN (nada gravado)" : "EXECUÇÃO",
-      `previstos: ${j.previstos ?? 0} · migrados: ${j.migrados ?? 0}`,
+      j.message || "",
+      `previstos: ${j.previstos ?? 0} · migrados: ${j.migrados ?? 0} · subs_efi_vistas: ${j.efi_total_subs ?? "?"}`,
       "",
     ];
+    if (!(j.itens || []).length) {
+      linhas.push("(lista vazia — se esperava boletos, rode Inventário Efí e confira forma_efi / status)");
+    }
     (j.itens || []).forEach((it) => {
       linhas.push(
-        `#${it.id_tenant} ${it.forma_atual}->boleto dia=${it.dia_vencimento} venc=${it.proximo_vencimento} emissao=${it.proxima_emissao} cancelar_sub=${it.cancelar_sub} emitir_agora=${it.emitir_agora} sub=${it.efi_subscription_id || "-"}`
+        `#${it.id_tenant} ${it.nome || ""} | sub=${it.efi_subscription_id || "-"} | ` +
+          `dia=${it.dia_vencimento} venc=${it.proximo_vencimento} emissao=${it.proxima_emissao} | ` +
+          `cancelar_sub=${it.cancelar_sub} emitir_agora=${it.emitir_agora}`
       );
     });
     if (j.erros && j.erros.length) {
-      linhas.push("", "ERROS:");
-      j.erros.forEach((e) => linhas.push(`#${e.id_tenant}: ${e.erro}`));
+      linhas.push("", "ERROS/AVISOS:");
+      j.erros.forEach((e) =>
+        linhas.push(`#${e.id_tenant ?? "?"} sub=${e.efi_subscription_id || "-"}: ${e.erro}`)
+      );
+    }
+    if (j.efi_list_erros && j.efi_list_erros.length) {
+      linhas.push("", "ERROS LISTAGEM EFI:");
+      j.efi_list_erros.forEach((e) => linhas.push(`  ${e}`));
     }
     return linhas.join("\n");
   }

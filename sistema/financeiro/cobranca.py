@@ -3215,6 +3215,13 @@ def coletar_assinaturas_efi(cur, *, meses: int = 6, max_pages: int = 20) -> dict
             subscription_id=sid,
             custom_id=str(det.get("custom_id") or ""),
         )
+        # Se Efí não devolveu forma, usa a local (só para classificar)
+        if not forma and tenant:
+            fl = (tenant.get("forma_local") or "").lower()
+            if fl in ("cartao", "credit_card"):
+                forma = "cartao"
+            elif fl in ("boleto", "pix", ""):
+                forma = "boleto"
         assinaturas.append(
             {
                 "efi_subscription_id": sid,
@@ -3549,13 +3556,28 @@ def migrar_boletos_para_oneshot(cur, *, dry_run: bool = True, id_tenant: int | N
         except Exception as e:
             erros.append({"id_tenant": tid_n, "erro": str(e)})
             log.exception("migrar boleto oneshot tenant=%s", tid_n)
+    msg = (
+        f"Dry-run: {len(previstos)} assinatura(s) boleto ativa(s) na Efí para migrar."
+        if dry_run
+        else f"Migração: {len(feitos)} migrado(s), {len(erros)} com aviso/erro."
+    )
+    if not previstos and dry_run:
+        msg = (
+            "Dry-run: nenhuma assinatura boleto ativa na Efí para migrar "
+            "(já migradas, só cartão, ou listagem Efí vazia/falhou)."
+        )
+    if not dry_run and not feitos and not previstos:
+        msg = "Nada a migrar: zero boleto ativo na Efí com match local."
     return {
         "ok": True,
         "dry_run": dry_run,
+        "message": msg,
         "previstos": len(previstos),
         "migrados": len(feitos),
         "itens": previstos if dry_run else feitos,
         "erros": erros[:30],
+        "efi_list_erros": (efi.get("list_erros") or [])[:10],
+        "efi_total_subs": efi.get("total_subs"),
     }
 
 

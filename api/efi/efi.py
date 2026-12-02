@@ -741,21 +741,31 @@ def consultar_assinatura(subscription_id: str) -> dict:
         if isinstance(last, dict):
             charge = last
     status = str(data.get("status") or "").lower()
-    # payment pode vir string ("credit_card"/"banking_billet") ou payment_method
-    pay_raw = data.get("payment") or data.get("payment_method") or charge.get("payment") or ""
+    # payment: string, payment_method, objeto, ou indícios (barcode/billet_link)
+    pay_raw = (
+        data.get("payment")
+        or data.get("payment_method")
+        or charge.get("payment")
+        or charge.get("payment_method")
+        or ""
+    )
+    forma = ""
     if isinstance(pay_raw, dict):
-        if pay_raw.get("credit_card") or pay_raw.get("banking_billet"):
-            forma = "cartao" if pay_raw.get("credit_card") else "boleto"
-        else:
-            forma = ""
+        if pay_raw.get("credit_card"):
+            forma = "cartao"
+        elif pay_raw.get("banking_billet"):
+            forma = "boleto"
     else:
         pay_s = str(pay_raw or "").strip().lower()
         if pay_s in ("credit_card", "card", "cartao"):
             forma = "cartao"
         elif pay_s in ("banking_billet", "billet", "boleto"):
             forma = "boleto"
-        else:
-            forma = ""
+    if not forma:
+        if data.get("barcode") or data.get("billet_link") or data.get("pdf") or charge.get("barcode"):
+            forma = "boleto"
+        elif str(charge.get("payment") or "").lower() in ("credit_card", "card"):
+            forma = "cartao"
     custom = str(data.get("custom_id") or (data.get("metadata") or {}).get("custom_id") or "").strip()
     return {
         "subscription_id": str(data.get("subscription_id") or sub),
