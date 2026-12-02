@@ -994,14 +994,21 @@
   }
 
   function formatarMigracao(j) {
+    const r = j.resumo_efi || {};
     const linhas = [
       j.dry_run ? "DRY-RUN (nada gravado)" : "EXECUÇÃO",
       j.message || "",
       `previstos: ${j.previstos ?? 0} · migrados: ${j.migrados ?? 0} · subs_efi_vistas: ${j.efi_total_subs ?? "?"}`,
+      `resumo: cartão_ativo=${r.ativas_cartao ?? "?"} · boleto_ativo=${r.ativas_boleto ?? "?"} · forma_vazia=${r.ativas_forma_vazia ?? "?"} · inativas=${r.inativas ?? "?"}`,
       "",
     ];
     if (!(j.itens || []).length) {
-      linhas.push("(lista vazia — se esperava boletos, rode Inventário Efí e confira forma_efi / status)");
+      linhas.push("Nada a migrar. Amostra das assinaturas vistas na Efí:");
+      (r.amostra || []).forEach((a) => {
+        linhas.push(
+          `  sub=${a.sub} status=${a.status} forma_efi=${a.forma_efi} #${a.id_tenant ?? "?"} ${a.nome || ""} local=${a.forma_local || "-"}`
+        );
+      });
     }
     (j.itens || []).forEach((it) => {
       linhas.push(

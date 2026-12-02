@@ -3402,13 +3402,42 @@ def migrar_boletos_para_oneshot(cur, *, dry_run: bool = True, id_tenant: int | N
     feitos = []
     erros = []
     hoje = date.today()
+    resumo = {
+        "ativas_boleto": 0,
+        "ativas_cartao": 0,
+        "ativas_forma_vazia": 0,
+        "inativas": 0,
+        "ativas_boleto_sem_tenant": 0,
+        "amostra": [],
+    }
     for a in efi.get("assinaturas") or []:
-        if not a.get("ativa"):
-            continue
-        if (a.get("forma_efi") or "").lower() != "boleto":
-            continue
+        st = (a.get("status_efi") or "").lower()
+        forma = (a.get("forma_efi") or "").lower()
         tenant = a.get("tenant")
+        ativa = bool(a.get("ativa"))
+        amostra = {
+            "sub": a.get("efi_subscription_id"),
+            "status": st,
+            "forma_efi": forma or "?",
+            "id_tenant": tenant["id_tenant"] if tenant else None,
+            "nome": (tenant.get("nome") if tenant else "")[:40],
+            "forma_local": (tenant.get("forma_local") if tenant else None),
+        }
+        if len(resumo["amostra"]) < 40:
+            resumo["amostra"].append(amostra)
+        if not ativa:
+            resumo["inativas"] += 1
+            continue
+        if forma == "cartao":
+            resumo["ativas_cartao"] += 1
+            continue
+        if forma != "boleto":
+            resumo["ativas_forma_vazia"] += 1
+            # não migra sem forma clara
+            continue
+        resumo["ativas_boleto"] += 1
         if not tenant:
+            resumo["ativas_boleto_sem_tenant"] += 1
             erros.append(
                 {
                     "id_tenant": None,
@@ -3563,8 +3592,12 @@ def migrar_boletos_para_oneshot(cur, *, dry_run: bool = True, id_tenant: int | N
     )
     if not previstos and dry_run:
         msg = (
-            "Dry-run: nenhuma assinatura boleto ativa na Efí para migrar "
-            "(já migradas, só cartão, ou listagem Efí vazia/falhou)."
+            "Dry-run: nenhuma assinatura boleto ativa na Efí para migrar. "
+            f"Vistas={efi.get('total_subs')}: "
+            f"cartão_ativo={resumo['ativas_cartao']}, "
+            f"boleto_ativo={resumo['ativas_boleto']}, "
+            f"forma_vazia={resumo['ativas_forma_vazia']}, "
+            f"inativas={resumo['inativas']}."
         )
     if not dry_run and not feitos and not previstos:
         msg = "Nada a migrar: zero boleto ativo na Efí com match local."
@@ -3578,6 +3611,7 @@ def migrar_boletos_para_oneshot(cur, *, dry_run: bool = True, id_tenant: int | N
         "erros": erros[:30],
         "efi_list_erros": (efi.get("list_erros") or [])[:10],
         "efi_total_subs": efi.get("total_subs"),
+        "resumo_efi": resumo,
     }
 
 
