@@ -2304,10 +2304,14 @@ def _abrir_fatura_de_aviso(
     sub_id = str((payload or {}).get("subscription_id") or "").strip()
     plan_id_efi = ""
     raw: dict = {}
+    status_local = "pendente"
+    pago_dt = None
     try:
         from api.efi.efi import consultar_cobranca
 
         det = consultar_cobranca(charge_id)
+        status_local = (det.get("status") or "pendente").strip().lower() or "pendente"
+        pago_dt = _parse_pago_em_efi(det)
         raw = det.get("raw") if isinstance(det.get("raw"), dict) else {}
         payment = raw.get("payment") if isinstance(raw.get("payment"), dict) else {}
         method = str(payment.get("method") or "").strip().lower()
@@ -2317,6 +2321,9 @@ def _abrir_fatura_de_aviso(
         exp = billet.get("expire_at") or raw.get("expire_at")
         if exp:
             venc = date.fromisoformat(str(exp)[:10])
+        # Cartão: paid_at / created_at como referência de competência quando não há expire_at
+        if (forma or "").lower() == "cartao" and not exp and pago_dt:
+            venc = pago_dt.date() if hasattr(pago_dt, "date") else venc
         pdf = billet.get("pdf") if isinstance(billet.get("pdf"), dict) else {}
         link = billet.get("link") or billet.get("billet_link") or pdf.get("charge")
         total = raw.get("total") or raw.get("value") or raw.get("paid_value")
@@ -2331,6 +2338,17 @@ def _abrir_fatura_de_aviso(
         plan_id_efi = str(sub_bloco.get("plan_id") or "").strip()
     except Exception:
         log.exception("Detalhe da cobrança Efí %s indisponível", charge_id)
+    # Payload do webhook pode já trazer paid/approved antes da consulta
+    if status_local != "pago" and payload:
+        st_pay = _mapa_status_efi_local(
+            str(
+                payload.get("status")
+                or (payload.get("data") or {}).get("status")
+                or ""
+            )
+        )
+        if st_pay == "pago":
+            status_local = "pago"
 
     if plano_slug not in PLANOS_PAGOS:
         # Sem plano pago conhecido: não inventa starter — tenta professional como fallback seguro
@@ -2363,17 +2381,20 @@ def _abrir_fatura_de_aviso(
         )
 
     ref = referencia_assinatura(periodo, venc)
+    status_ins = "pago" if status_local == "pago" else "pendente"
     cur.execute("SAVEPOINT sp_abrir_fatura_aviso")
     try:
         cur.execute(
             """
             INSERT INTO tbl_fatura (
                 id_tenant, referencia, valor_centavos, status, forma_pagamento, plano_slug,
-                efi_charge_id, link_boleto, vencimento_em, atualizado_em,
+                efi_charge_id, link_boleto, vencimento_em, pago_em, atualizado_em,
                 periodicidade, meses_cobertos
             ) VALUES (
-                %s, %s, %s, 'pendente', %s, %s,
-                %s, %s, %s, NOW(),
+                %s, %s, %s, %s, %s, %s,
+                %s, %s, %s,
+                CASE WHEN %s = 'pago' THEN COALESCE(%s, NOW()) ELSE NULL END,
+                NOW(),
                 %s, %s
             )
             RETURNING id
@@ -2382,17 +2403,27 @@ def _abrir_fatura_de_aviso(
                 id_tenant,
                 ref,
                 valor,
+                status_ins,
                 forma,
                 plano_slug,
                 charge_id,
                 link,
                 venc,
+                status_ins,
+                pago_dt,
                 periodo,
                 _intervalo_meses(periodo),
             ),
         )
         fid = int(cur.fetchone()[0])
         cur.execute("RELEASE SAVEPOINT sp_abrir_fatura_aviso")
+        if status_ins == "pago":
+            try:
+                aplicar_pagamento_fatura(
+                    cur, fid, origem="webhook_ja_pago", pago_em=pago_dt
+                )
+            except Exception:
+                log.exception("Liquidar fatura %s já paga na Efí falhou", fid)
         return fid
     except Exception as e:
         # Webhook duplicado / corrida: já existe fatura para esta charge.
@@ -2408,7 +2439,21 @@ def _abrir_fatura_de_aviso(
             )
             row = cur.fetchone()
             if row:
-                return int(row[0])
+                fid_exist = int(row[0])
+                # Charge já paga na Efí, fatura local ainda aberta → liquida
+                if status_local == "pago":
+                    try:
+                        cur.execute(
+                            "SELECT status FROM tbl_fatura WHERE id = %s", (fid_exist,)
+                        )
+                        st = (cur.fetchone() or [""])[0]
+                        if st not in ("pago", "bloqueado"):
+                            aplicar_pagamento_fatura(
+                                cur, fid_exist, origem="webhook_ja_pago", pago_em=pago_dt
+                            )
+                    except Exception:
+                        log.exception("Liquidar fatura existente %s falhou", fid_exist)
+                return fid_exist
         raise
 
 

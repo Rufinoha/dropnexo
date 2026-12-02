@@ -186,13 +186,31 @@
     syncFiltroSelects();
     const mesLbl = f.mes_label || `${String(filtroMes).padStart(2, "0")}/${filtroAno}`;
     const r = data?.resumo || {};
+    const sync = data?.sync || {};
+    const syncEl = el("asf_cob_sync");
+    if (syncEl) {
+      if (sync.ok || sync.consultadas) {
+        syncEl.hidden = false;
+        syncEl.classList.remove("is-err");
+        syncEl.textContent = `Sync Efí: ${sync.consultadas ?? 0} consultada(s) · ${sync.alterados ?? 0} alterada(s) · ${sync.pagos ?? 0} paga(s).`;
+      } else if (sync.message) {
+        syncEl.hidden = false;
+        syncEl.classList.add("is-err");
+        syncEl.textContent = `Sync Efí: ${sync.message}`;
+      } else {
+        syncEl.hidden = true;
+      }
+    }
     const boxKpi = el("asf_cob_kpis");
     if (boxKpi) {
       boxKpi.innerHTML = kpisHtml([
         { label: "Planos ativos", value: String(r.qtd_ativos ?? 0) },
-        { label: "Cobrança enviada", value: String(r.qtd_enviadas ?? 0), cls: "is-ok" },
-        { label: "Sem cobrança", value: String(r.qtd_sem_cobranca ?? 0), cls: "is-warn" },
-        { label: "Pagas no mês", value: `${r.qtd_pagas ?? 0} · ${r.valor_pago || "R$ 0,00"}`, cls: "is-ok" },
+        { label: "Cobrança do mês", value: String(r.qtd_enviadas ?? 0), cls: "is-ok" },
+        {
+          label: "Ciclo vigente / aguardando",
+          value: String((r.qtd_ciclo_vigente ?? 0) + (r.qtd_aguardando ?? 0)),
+        },
+        { label: "Falta emitir", value: String(r.qtd_sem_cobranca ?? 0), cls: "is-warn" },
       ]);
     }
     const all = data?.itens || [];
@@ -216,19 +234,19 @@
     }
     tb.innerHTML = itens
       .map((a) => {
-        const enviada = !!a.cobranca_enviada;
-        const envLabel = a.cobranca_enviada_label || (enviada ? "Sim" : "Não");
-        let envCls = "is-pendente";
-        if (envLabel === "Sim") envCls = "is-pago";
-        else if (envLabel === "N/A") envCls = "is-starter";
-        else envCls = "is-vencido";
+        const envLabel = a.cobranca_enviada_label || (a.cobranca_enviada ? "Sim" : "Não");
         const stGrupo = String(a.status_grupo || a.status || "").toLowerCase();
+        let envCls = "is-pendente";
+        if (envLabel === "Sim" || stGrupo === "pago") envCls = "is-pago";
+        else if (envLabel === "Ciclo vigente" || stGrupo === "ciclo_vigente") envCls = "is-pago";
+        else if (envLabel === "Aguardando" || envLabel === "N/A" || stGrupo === "aguardando") envCls = "is-starter";
+        else if (envLabel === "Não") envCls = "is-vencido";
         let stCls = "is-pendente";
-        if (stGrupo === "pago") stCls = "is-pago";
+        if (stGrupo === "pago" || stGrupo === "ciclo_vigente") stCls = "is-pago";
         else if (stGrupo === "bloqueado") stCls = "is-bloqueado";
         else if (stGrupo === "cancelado") stCls = "is-cancelado";
-        else if (stGrupo === "vencido" || envLabel === "Não") stCls = "is-vencido";
-        else if (stGrupo === "cortesia") stCls = "is-starter";
+        else if (stGrupo === "vencido" || stGrupo === "nao_emitida") stCls = "is-vencido";
+        else if (stGrupo === "aguardando" || stGrupo === "cortesia") stCls = "is-starter";
         const menu =
           a.id_fatura != null
             ? btnMenuFatura({
@@ -244,7 +262,7 @@
               ? `<div class="Asf_Muted">Efí recorrente</div>`
               : `<div class="Asf_Muted">Cartão</div>`
             : "";
-        const motivo = !enviada && a.motivo_nao_emitida
+        const motivo = a.motivo_nao_emitida
           ? `<div class="Asf_Muted Asf_MotivoCob">${esc(a.motivo_nao_emitida)}</div>`
           : "";
         return `<tr>
@@ -1425,6 +1443,7 @@
     el("asf_mes_cancel")?.addEventListener("change", carregar);
     el("asf_ano_cancel")?.addEventListener("change", carregar);
     el("asf_btnSyncEfi")?.addEventListener("click", sincronizarEfi);
+    el("asf_btnSyncCob")?.addEventListener("click", sincronizarEfi);
     el("asf_cob_busca")?.addEventListener("input", () => {
       filtroCobBusca = (el("asf_cob_busca")?.value || "").trim().toLowerCase();
       if (cache) renderCobrancas(cache.cobrancas);

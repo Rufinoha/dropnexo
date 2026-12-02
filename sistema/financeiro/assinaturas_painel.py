@@ -170,19 +170,25 @@ def _adicionar_meses(d: date, meses: int) -> date:
         return date(y, m, 28)
 
 
-def _motivo_nao_emitida(
+def _situacao_sem_fatura_mes(
     a: dict,
     *,
     ano: int,
     mes: int,
     cobertura: dict | None,
-) -> str:
-    """Explica por que ainda não há fatura do mês para um plano pagante."""
+) -> dict[str, Any]:
+    """Situação quando não há fatura do mês: ciclo vigente, aguardando ou problema."""
     hoje = date.today()
     try:
         mes_ini = date(ano, mes, 1)
     except ValueError:
-        return "Mês inválido."
+        return {
+            "tipo": "problema",
+            "cobranca_enviada_label": "Não",
+            "status_label": "Não emitida",
+            "status_grupo": "nao_emitida",
+            "motivo": "Mês inválido.",
+        }
     if mes == 12:
         mes_fim = date(ano + 1, 1, 1)
     else:
@@ -190,18 +196,13 @@ def _motivo_nao_emitida(
 
     inicio = _parse_iso_date(a.get("inicio_cobranca"))
     if inicio and inicio >= mes_fim:
-        return f"Adesão em {_fmt_data_br(inicio)} — depois deste mês."
-
-    if cobertura:
-        fim_cob = cobertura.get("cobertura_ate")
-        if isinstance(fim_cob, date) and fim_cob > mes_ini:
-            # ciclo anterior ainda cobre o mês selecionado
-            if fim_cob >= mes_fim or (mes_ini < fim_cob):
-                ref = cobertura.get("referencia") or "ciclo anterior"
-                return (
-                    f"Ciclo {ref} ainda vigente até {_fmt_data_br(fim_cob)} "
-                    f"({cobertura.get('meses') or '?'} mes(es))."
-                )
+        return {
+            "tipo": "aguardando",
+            "cobranca_enviada_label": "N/A",
+            "status_label": "Fora do período",
+            "status_grupo": "aguardando",
+            "motivo": f"Adesão em {_fmt_data_br(inicio)} — depois deste mês.",
+        }
 
     forma = (a.get("forma_pagamento") or "").strip().lower()
     dia = a.get("dia_vencimento")
@@ -214,51 +215,150 @@ def _motivo_nao_emitida(
 
     mes_atual = hoje.year == ano and hoje.month == mes
     mes_futuro = (ano, mes) > (hoje.year, hoje.month)
+    cob = cobertura or {}
+    fim_cob = cob.get("cobertura_ate") if isinstance(cob.get("cobertura_ate"), date) else None
+
+    # Ciclo pago anterior ainda cobre → próxima cobrança só na data fim (cartão Efí liquida aí)
+    if fim_cob and fim_cob > mes_ini and hoje < fim_cob:
+        ref = cob.get("referencia") or "anterior"
+        return {
+            "tipo": "ciclo_vigente",
+            "cobranca_enviada_label": "Ciclo vigente",
+            "status_label": "Coberto",
+            "status_grupo": "ciclo_vigente",
+            "motivo": (
+                f"Pago no ciclo {ref}. Próxima cobrança automática em "
+                f"{_fmt_data_br(fim_cob)} (cartão liquida no vencimento)."
+                if forma in ("cartao", "credit_card")
+                else f"Pago no ciclo {ref}. Coberto até {_fmt_data_br(fim_cob)}."
+            ),
+            "proxima_em": fim_cob,
+            "id_fatura": cob.get("id_fatura"),
+            "referencia": cob.get("referencia") or "",
+            "valor_cobrado_centavos": cob.get("valor_centavos"),
+            "pago_em": cob.get("pago_em"),
+            "efi_charge_id": cob.get("efi_charge_id") or "",
+        }
+
+    # Cobertura encerrou e ainda não há fatura do novo ciclo
+    if fim_cob and hoje >= fim_cob:
+        return {
+            "tipo": "problema",
+            "cobranca_enviada_label": "Não",
+            "status_label": "Não emitida",
+            "status_grupo": "nao_emitida",
+            "motivo": (
+                f"Ciclo {cob.get('referencia') or ''} encerrou em {_fmt_data_br(fim_cob)}; "
+                "nova cobrança ainda não apareceu (Efí/webhook)."
+            ),
+            "proxima_em": fim_cob,
+        }
 
     if mes_futuro:
-        if dia_i:
-            return f"Mês futuro — cobrança prevista no dia {dia_i}."
-        return "Mês futuro — cobrança ainda não deve ter sido emitida."
+        return {
+            "tipo": "aguardando",
+            "cobranca_enviada_label": "Aguardando",
+            "status_label": "Mês futuro",
+            "status_grupo": "aguardando",
+            "motivo": (
+                f"Cobrança prevista no dia {dia_i}."
+                if dia_i
+                else "Cobrança ainda não deve ter sido emitida."
+            ),
+        }
 
     if not forma:
-        return "Forma de pagamento não configurada no tenant."
+        return {
+            "tipo": "problema",
+            "cobranca_enviada_label": "Não",
+            "status_label": "Não emitida",
+            "status_grupo": "nao_emitida",
+            "motivo": "Forma de pagamento não configurada no tenant.",
+        }
 
     if forma in ("cartao", "credit_card"):
         if a.get("recorrencia_efi"):
             if mes_atual and dia_i and hoje.day < dia_i:
-                return (
-                    f"Cartão Efí recorrente — cobrança automática no dia {dia_i} "
-                    f"(ainda não chegou)."
-                )
-            if mes_atual and dia_i and hoje.day >= dia_i:
-                return (
-                    f"Cartão Efí recorrente — vencimento dia {dia_i} já passou; "
-                    "fatura local ainda não chegou (webhook/sync)."
-                )
-            return (
-                "Cartão Efí recorrente — sem fatura local neste mês "
-                "(verifique cobrança na Efí / sync)."
-            )
-        return "Cartão sem assinatura Efí vinculada — renovação automática indisponível."
+                return {
+                    "tipo": "aguardando",
+                    "cobranca_enviada_label": "Aguardando",
+                    "status_label": "Aguardando vencimento",
+                    "status_grupo": "aguardando",
+                    "motivo": (
+                        f"Cartão Efí — debita automaticamente no dia {dia_i} "
+                        "(ainda não chegou)."
+                    ),
+                    "proxima_em": date(ano, mes, dia_i),
+                }
+            return {
+                "tipo": "problema",
+                "cobranca_enviada_label": "Não",
+                "status_label": "Não emitida",
+                "status_grupo": "nao_emitida",
+                "motivo": (
+                    f"Cartão Efí — vencimento dia {dia_i or '?'} já passou sem fatura local "
+                    "(verifique Efí / sync)."
+                    if dia_i
+                    else "Cartão Efí — sem fatura local neste mês (verifique Efí / sync)."
+                ),
+            }
+        return {
+            "tipo": "problema",
+            "cobranca_enviada_label": "Não",
+            "status_label": "Não emitida",
+            "status_grupo": "nao_emitida",
+            "motivo": "Cartão sem assinatura Efí vinculada — renovação automática indisponível.",
+        }
 
-    # Pix / boleto: job emite no dia_vencimento se não houver subscription Efí
     if a.get("recorrencia_efi"):
         if mes_atual and dia_i and hoje.day < dia_i:
-            return f"Assinatura Efí — ciclo previsto no dia {dia_i}."
-        return "Assinatura Efí — sem fatura local neste mês (verifique na Efí / sync)."
+            return {
+                "tipo": "aguardando",
+                "cobranca_enviada_label": "Aguardando",
+                "status_label": "Aguardando vencimento",
+                "status_grupo": "aguardando",
+                "motivo": f"Assinatura Efí — ciclo previsto no dia {dia_i}.",
+                "proxima_em": date(ano, mes, dia_i),
+            }
+        return {
+            "tipo": "problema",
+            "cobranca_enviada_label": "Não",
+            "status_label": "Não emitida",
+            "status_grupo": "nao_emitida",
+            "motivo": "Assinatura Efí — sem fatura local neste mês (verifique Efí / sync).",
+        }
 
     if mes_atual and dia_i and hoje.day < dia_i:
-        return f"Aguardando dia de vencimento ({dia_i}) para emitir renovação."
+        return {
+            "tipo": "aguardando",
+            "cobranca_enviada_label": "Aguardando",
+            "status_label": "Aguardando vencimento",
+            "status_grupo": "aguardando",
+            "motivo": f"Aguardando dia {dia_i} para emitir renovação.",
+            "proxima_em": date(ano, mes, dia_i),
+        }
 
     if mes_atual and dia_i and hoje.day == dia_i:
-        return f"Dia de vencimento ({dia_i}) — job de renovação ainda não gerou a fatura."
+        return {
+            "tipo": "aguardando",
+            "cobranca_enviada_label": "Aguardando",
+            "status_label": "Emitindo hoje",
+            "status_grupo": "aguardando",
+            "motivo": f"Dia {dia_i} — job de renovação ainda não gerou a fatura.",
+            "proxima_em": date(ano, mes, dia_i),
+        }
 
-    if dia_i:
-        return (
-            f"Renovação do dia {dia_i} não gerou fatura neste mês "
-            "(job não rodou, falha ou já coberto)."
-        )
-    return "Sem fatura neste mês e sem dia de vencimento configurado."
+    return {
+        "tipo": "problema",
+        "cobranca_enviada_label": "Não",
+        "status_label": "Não emitida",
+        "status_grupo": "nao_emitida",
+        "motivo": (
+            f"Renovação do dia {dia_i} não gerou fatura neste mês."
+            if dia_i
+            else "Sem fatura neste mês e sem dia de vencimento configurado."
+        ),
+    }
 
 
 def _montar_cobrancas_mes(
@@ -323,12 +423,13 @@ def _montar_cobrancas_mes(
                 ):
                     por_tenant[tid] = row
 
-            # última paga → cobertura do ciclo (semestral/anual)
+            # última paga → cobertura do ciclo (mensal/semestral/anual)
             cur.execute(
                 """
                 SELECT DISTINCT ON (f.id_tenant)
-                  f.id_tenant, f.referencia, COALESCE(f.meses_cobertos, 1),
-                  COALESCE(f.pago_em, f.criado_em)::date
+                  f.id_tenant, f.id, f.referencia, COALESCE(f.meses_cobertos, 1),
+                  COALESCE(f.pago_em, f.criado_em)::date, f.valor_centavos,
+                  COALESCE(f.efi_charge_id, '')
                 FROM tbl_fatura f
                 WHERE f.id_tenant = ANY(%s)
                   AND f.status = 'pago'
@@ -337,14 +438,18 @@ def _montar_cobrancas_mes(
                 (ids,),
             )
             for row in cur.fetchall():
-                base_dt = row[3]
-                meses_c = max(1, int(row[2] or 1))
+                base_dt = row[4]
+                meses_c = max(1, int(row[3] or 1))
                 if not base_dt:
                     continue
                 cobertura_por_tenant[int(row[0])] = {
-                    "referencia": row[1] or "",
+                    "id_fatura": int(row[1]),
+                    "referencia": row[2] or "",
                     "meses": meses_c,
                     "cobertura_ate": _adicionar_meses(base_dt, meses_c),
+                    "pago_em": base_dt,
+                    "valor_centavos": int(row[5] or 0),
+                    "efi_charge_id": str(row[6] or ""),
                 }
             cur.execute("RELEASE SAVEPOINT sp_asf_cobrancas")
         except Exception:
@@ -357,6 +462,8 @@ def _montar_cobrancas_mes(
     qtd_pendentes = 0
     qtd_pagas = 0
     qtd_sem = 0
+    qtd_ciclo_vigente = 0
+    qtd_aguardando = 0
     valor_cobrado = 0
     valor_pago = 0
 
@@ -446,13 +553,42 @@ def _montar_cobrancas_mes(
             elif status in ("pendente", "vencido", "bloqueado"):
                 qtd_pendentes += 1
         else:
-            qtd_sem += 1
-            motivo = _motivo_nao_emitida(
+            sit = _situacao_sem_fatura_mes(
                 a, ano=ano, mes=mes, cobertura=cobertura_por_tenant.get(tid)
             )
-            item["motivo_nao_emitida"] = motivo
-            item["status_label"] = "Não emitida"
-            item["status_grupo"] = "nao_emitida"
+            tipo = sit.get("tipo") or "problema"
+            item["cobranca_enviada"] = tipo == "ciclo_vigente"
+            item["cobranca_enviada_label"] = sit.get("cobranca_enviada_label") or "Não"
+            item["motivo_nao_emitida"] = sit.get("motivo") or ""
+            item["status_label"] = sit.get("status_label") or "—"
+            item["status_grupo"] = sit.get("status_grupo") or ""
+            item["status"] = sit.get("status_grupo") or ""
+            prox = sit.get("proxima_em")
+            if isinstance(prox, date):
+                item["vencimento_em"] = prox.isoformat()
+                item["vencimento_br"] = _fmt_data_br(prox)
+            if sit.get("id_fatura"):
+                item["id_fatura"] = int(sit["id_fatura"])
+            if sit.get("referencia"):
+                item["referencia"] = str(sit["referencia"])
+            if sit.get("efi_charge_id"):
+                item["efi_charge_id"] = str(sit["efi_charge_id"])
+            if sit.get("valor_cobrado_centavos") is not None:
+                vc = int(sit["valor_cobrado_centavos"] or 0)
+                item["valor_cobrado_centavos"] = vc
+                item["valor_cobrado"] = _fmt_reais(vc)
+            if sit.get("pago_em"):
+                item["pago_em"] = _fmt_data(sit["pago_em"])
+                item["pago_br"] = _fmt_data_br(sit["pago_em"])
+
+            if tipo == "ciclo_vigente":
+                qtd_ciclo_vigente += 1
+                if item.get("valor_cobrado_centavos"):
+                    valor_pago += int(item["valor_cobrado_centavos"])
+            elif tipo == "aguardando":
+                qtd_aguardando += 1
+            else:
+                qtd_sem += 1
 
         itens.append(item)
 
@@ -465,6 +601,8 @@ def _montar_cobrancas_mes(
         "resumo": {
             "qtd_ativos": len(itens),
             "qtd_enviadas": qtd_enviadas,
+            "qtd_ciclo_vigente": qtd_ciclo_vigente,
+            "qtd_aguardando": qtd_aguardando,
             "qtd_sem_cobranca": qtd_sem,
             "qtd_pagas": qtd_pagas,
             "qtd_abertas": qtd_pendentes,
@@ -1594,12 +1732,40 @@ def painel_assinaturas(
         valor_bloq = valor_efi
 
     pago_ano_centavos = sum(x["pago_centavos"] for x in serie_ano)
+    # Pendentes com charge_id: reconcilia com Efí (ex.: cartão pago sem webhook)
+    sync_cobrancas: dict[str, Any] = {
+        "ok": False,
+        "consultadas": 0,
+        "alterados": 0,
+        "pagos": 0,
+        "message": "",
+    }
+    try:
+        from sistema.financeiro.cobranca import sincronizar_cobrancas_efi_abertas
+
+        sync_cobrancas = sincronizar_cobrancas_efi_abertas(cur, limite=60) or sync_cobrancas
+        sync_cobrancas["ok"] = bool(sync_cobrancas.get("ok", True))
+        if sync_cobrancas.get("pagos") or sync_cobrancas.get("alterados"):
+            try:
+                cur.connection.commit()
+            except Exception:
+                pass
+    except Exception as e:
+        sync_cobrancas = {
+            "ok": False,
+            "consultadas": 0,
+            "alterados": 0,
+            "pagos": 0,
+            "message": str(e),
+        }
+
     cobrancas_mes = _montar_cobrancas_mes(
         cur,
         ativas_pagantes,
         ano=ano_sel,
         mes=mes_sel,
     )
+    cobrancas_mes["sync"] = sync_cobrancas
     return {
         "cobrancas": cobrancas_mes,
         "ativas": {
