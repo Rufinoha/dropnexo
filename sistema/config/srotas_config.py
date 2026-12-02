@@ -3667,17 +3667,71 @@ def assinaturas_sincronizar_efi():
     """Reconsulta charges abertas na Efí e espelha paid_at → pago_em."""
     if (r := _exigir_dev()) is not None:
         return r
-    from sistema.financeiro.cobranca import sincronizar_cobrancas_efi_abertas
+    from sistema.financeiro.cobranca import reconciliar_assinaturas_efi
 
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        out = sincronizar_cobrancas_efi_abertas(cur, limite=100)
+        out = reconciliar_assinaturas_efi(cur, limite=100)
         conn.commit()
         return jsonify(success=True, **out)
     except Exception as e:
         conn.rollback()
         _log.exception("sincronizar cobrancas efi")
+        return jsonify(success=False, message=str(e)), 500
+    finally:
+        conn.close()
+
+
+@config_bp.get(f"{ASSINATURAS_PREFIX}/inventario-cobranca")
+@login_obrigatorio()
+def assinaturas_inventario_cobranca():
+    """Dry-run: classifica gaps Efí × local (boleto com sub, pix, cartão sem sub…)."""
+    if (r := _exigir_dev()) is not None:
+        return r
+    from sistema.financeiro.cobranca import inventario_cobranca_gaps
+
+    conn = Var_ConectarBanco()
+    try:
+        cur = conn.cursor()
+        out = inventario_cobranca_gaps(cur)
+        return jsonify(success=True, **out)
+    except Exception as e:
+        _log.exception("inventario cobranca")
+        return jsonify(success=False, message=str(e)), 500
+    finally:
+        conn.close()
+
+
+@config_bp.post(f"{ASSINATURAS_PREFIX}/migrar-boleto-oneshot")
+@login_obrigatorio()
+def assinaturas_migrar_boleto_oneshot():
+    """Migra boleto/Pix com sub Efí → calendário local. dry_run=1 (padrão) só lista."""
+    if (r := _exigir_dev()) is not None:
+        return r
+    from sistema.financeiro.cobranca import migrar_boletos_para_oneshot
+
+    body = request.get_json(silent=True) or {}
+    dry = body.get("dry_run", True)
+    if isinstance(dry, str):
+        dry = dry.strip().lower() not in ("0", "false", "nao", "não", "no")
+    try:
+        id_tenant = int(body.get("id_tenant") or 0) or None
+    except (TypeError, ValueError):
+        id_tenant = None
+
+    conn = Var_ConectarBanco()
+    try:
+        cur = conn.cursor()
+        out = migrar_boletos_para_oneshot(cur, dry_run=bool(dry), id_tenant=id_tenant)
+        if not dry:
+            conn.commit()
+        else:
+            conn.rollback()
+        return jsonify(success=True, **out)
+    except Exception as e:
+        conn.rollback()
+        _log.exception("migrar boleto oneshot")
         return jsonify(success=False, message=str(e)), 500
     finally:
         conn.close()

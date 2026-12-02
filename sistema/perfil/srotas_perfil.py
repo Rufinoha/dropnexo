@@ -1282,14 +1282,14 @@ def api_cobranca_config_salvar():
     id_tenant = session["id_tenant"]
     dados = request.get_json(silent=True) or {}
     forma = (dados.get("forma_pagamento") or "boleto").strip().lower()
-    if forma not in ("boleto", "pix", "cartao"):
-        return jsonify(success=False, message="Forma de pagamento inválida."), 400
+    if forma not in ("boleto", "cartao"):
+        return jsonify(success=False, message="Forma de pagamento inválida. Use boleto ou cartão."), 400
     try:
         dia = int(dados.get("dia_vencimento") or 15)
     except (TypeError, ValueError):
         dia = 15
-    if dia < 1 or dia > 28:
-        return jsonify(success=False, message="Dia de vencimento deve ser entre 1 e 28."), 400
+    if dia < 1 or dia > 31:
+        return jsonify(success=False, message="Dia de vencimento deve ser entre 1 e 31."), 400
     email = (dados.get("email_cobranca") or "").strip()
     if email and not valida_email(email):
         return jsonify(success=False, message="E-mail de cobrança inválido."), 400

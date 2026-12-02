@@ -28,7 +28,7 @@
   function preencherDias() {
     const sel = el("cob-dia");
     if (!sel || sel.options.length) return;
-    for (let d = 1; d <= 28; d++) {
+    for (let d = 1; d <= 31; d++) {
       const o = document.createElement("option");
       o.value = String(d);
       o.textContent = String(d);
@@ -43,7 +43,8 @@
     av.innerHTML =
       "<strong>Aviso:</strong> O boleto será enviado para <strong>" +
       em +
-      "</strong> no início do mês da cobrança. Na falta de pagamento sua conta poderá ter funcionalidades reduzidas.";
+      "</strong> 15 dias antes do vencimento (dia da adesão; sábado/domingo vai para segunda). " +
+      "Na falta de pagamento sua conta poderá ter funcionalidades reduzidas.";
     av.hidden = false;
   }
 

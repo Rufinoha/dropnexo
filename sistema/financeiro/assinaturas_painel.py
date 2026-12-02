@@ -1,10 +1,10 @@
 # sistema/financeiro/assinaturas_painel.py — painel SaaS (ativas / inadimplência / faturamento)
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
-from sistema.financeiro.cobranca import PLANOS_PAGOS
+from sistema.financeiro.cobranca import PLANOS_PAGOS, data_emissao_boleto, proximo_vencimento
 from sistema.financeiro.cupom import PERIODOS, calcular_preco
 
 # Fallback genérico (sem tipo). Preferir nome_plano_comercial().
@@ -211,7 +211,7 @@ def _situacao_sem_fatura_mes(
     except (TypeError, ValueError):
         dia_i = None
     if dia_i:
-        dia_i = max(1, min(28, dia_i))
+        dia_i = max(1, min(31, dia_i))
 
     mes_atual = hoje.year == ano and hoje.month == mes
     mes_futuro = (ano, mes) > (hoje.year, hoje.month)
@@ -310,7 +310,7 @@ def _situacao_sem_fatura_mes(
             "motivo": "Cartão sem assinatura Efí vinculada — renovação automática indisponível.",
         }
 
-    if a.get("recorrencia_efi"):
+    if a.get("recorrencia_efi") and forma not in ("boleto", "pix"):
         if mes_atual and dia_i and hoje.day < dia_i:
             return {
                 "tipo": "aguardando",
@@ -328,25 +328,33 @@ def _situacao_sem_fatura_mes(
             "motivo": "Assinatura Efí — sem fatura local neste mês (verifique Efí / sync).",
         }
 
-    if mes_atual and dia_i and hoje.day < dia_i:
-        return {
-            "tipo": "aguardando",
-            "cobranca_enviada_label": "Aguardando",
-            "status_label": "Aguardando vencimento",
-            "status_grupo": "aguardando",
-            "motivo": f"Aguardando dia {dia_i} para emitir renovação.",
-            "proxima_em": date(ano, mes, dia_i),
-        }
+    # Boleto local: emissão em D-15 do aniversário
+    if dia_i:
+        from sistema.financeiro.cobranca import vencimento_no_mes
 
-    if mes_atual and dia_i and hoje.day == dia_i:
-        return {
-            "tipo": "aguardando",
-            "cobranca_enviada_label": "Aguardando",
-            "status_label": "Emitindo hoje",
-            "status_grupo": "aguardando",
-            "motivo": f"Dia {dia_i} — job de renovação ainda não gerou a fatura.",
-            "proxima_em": date(ano, mes, dia_i),
-        }
+        venc_mes = vencimento_no_mes(dia_i, ano, mes)
+        emissao = data_emissao_boleto(venc_mes)
+        if mes_futuro or (mes_atual and hoje < emissao):
+            return {
+                "tipo": "aguardando",
+                "cobranca_enviada_label": "Aguardando",
+                "status_label": "Aguardando emissão",
+                "status_grupo": "aguardando",
+                "motivo": (
+                    f"Boleto — emissão prevista em {_fmt_data_br(emissao)} "
+                    f"(15 dias antes do vencimento {_fmt_data_br(venc_mes)})."
+                ),
+                "proxima_em": emissao,
+            }
+        if mes_atual and hoje == emissao:
+            return {
+                "tipo": "aguardando",
+                "cobranca_enviada_label": "Aguardando",
+                "status_label": "Emitindo hoje",
+                "status_grupo": "aguardando",
+                "motivo": f"D-15 ({_fmt_data_br(emissao)}) — job ainda não gerou a fatura.",
+                "proxima_em": venc_mes,
+            }
 
     return {
         "tipo": "problema",
@@ -354,7 +362,7 @@ def _situacao_sem_fatura_mes(
         "status_label": "Não emitida",
         "status_grupo": "nao_emitida",
         "motivo": (
-            f"Renovação do dia {dia_i} não gerou fatura neste mês."
+            f"Renovação boleto (D-15 do dia {dia_i}) não gerou fatura neste mês."
             if dia_i
             else "Sem fatura neste mês e sem dia de vencimento configurado."
         ),
@@ -755,17 +763,7 @@ def _mrr_de_catalogo(valor_mensal_centavos: int, periodo: str) -> dict[str, int]
 def _proxima_cobranca_estimada(dia_vencimento: int | None, hoje: date | None = None) -> date | None:
     if not dia_vencimento:
         return None
-    hoje = hoje or date.today()
-    dia = max(1, min(28, int(dia_vencimento)))
-    try:
-        cand = date(hoje.year, hoje.month, dia)
-    except ValueError:
-        return None
-    if cand < hoje:
-        if hoje.month == 12:
-            return date(hoje.year + 1, 1, dia)
-        return date(hoje.year, hoje.month + 1, dia)
-    return cand
+    return proximo_vencimento(int(dia_vencimento), (hoje or date.today()) - timedelta(days=1))
 
 
 _MESES_CURTOS = (

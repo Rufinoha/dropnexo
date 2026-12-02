@@ -249,6 +249,7 @@ def criar_cobranca_boleto(
     vencimento: date | None = None,
     telefone: str | None = None,
     endereco: dict | None = None,
+    custom_id: str | None = None,
 ) -> dict:
     """Cria cobrança one-step (boleto)."""
     if valor_centavos <= 0:
@@ -277,9 +278,12 @@ def criar_cobranca_boleto(
             "state": state,
             "complement": (end.get("complement") or end.get("complemento") or "")[:100] or "",
         }
+    meta: dict[str, Any] = {"notification_url": notification_url_efi()}
+    if custom_id:
+        meta["custom_id"] = str(custom_id)[:255]
     body = {
         "items": [{"name": descricao[:255], "value": int(valor_centavos), "amount": 1}],
-        "metadata": {"notification_url": notification_url_efi()},
+        "metadata": meta,
         "payment": {
             "banking_billet": {
                 "expire_at": venc.isoformat(),
@@ -673,6 +677,41 @@ def cancelar_assinatura(subscription_id: str) -> dict:
     if not sub.isdigit():
         raise RuntimeError("Assinatura Efí ausente.")
     return _raise_resp(_cliente().cancel_subscription(params={"id": int(sub)}))
+
+
+def consultar_assinatura(subscription_id: str) -> dict:
+    """Detalhe da assinatura Efí (status + charge atual, quando existir)."""
+    sub = str(subscription_id or "").strip()
+    if not sub.isdigit():
+        raise RuntimeError("Assinatura Efí ausente.")
+    efi = _cliente()
+    resp = None
+    for metodo in ("detail_subscription", "get_subscription"):
+        fn = getattr(efi, metodo, None)
+        if not callable(fn):
+            continue
+        try:
+            resp = _raise_resp(fn(params={"id": int(sub)}))
+            break
+        except Exception:
+            resp = None
+    if resp is None:
+        raise RuntimeError("SDK Efí sem detail_subscription disponível.")
+    data = resp.get("data") if isinstance(resp, dict) else None
+    data = data if isinstance(data, dict) else (resp if isinstance(resp, dict) else {})
+    charge = data.get("charge") if isinstance(data.get("charge"), dict) else {}
+    if not charge and isinstance(data.get("history"), list) and data["history"]:
+        last = data["history"][-1]
+        if isinstance(last, dict):
+            charge = last
+    status = str(data.get("status") or charge.get("status") or "").lower()
+    return {
+        "subscription_id": str(data.get("subscription_id") or sub),
+        "status": status,
+        "charge_id": str(charge.get("id") or charge.get("charge_id") or ""),
+        "charge_status": str(charge.get("status") or "").lower(),
+        "raw": data,
+    }
 
 
 def consultar_cobranca(charge_id: str) -> dict:
