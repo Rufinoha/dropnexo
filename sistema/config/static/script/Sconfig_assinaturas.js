@@ -957,9 +957,116 @@
     renderCancelados(cache.cancelados);
   }
 
+  function mostrarInventario(titulo, texto) {
+    const card = el("asf_inv_card");
+    const body = el("asf_inv_body");
+    const tit = el("asf_inv_titulo");
+    if (tit) tit.textContent = titulo || "Inventário / migração";
+    if (body) body.textContent = texto || "";
+    if (card) card.hidden = false;
+  }
+
+  function formatarInventario(j) {
+    const c = j.contagem || {};
+    const linhas = [
+      "CONTAGEM",
+      ...Object.keys(c).map((k) => `  ${k}: ${c[k]}`),
+      "",
+      "ITENS (ação ≠ nenhuma / ok)",
+    ];
+    (j.itens || []).forEach((it) => {
+      if (it.classe === "ok_cartao" || it.classe === "ok_boleto_local") return;
+      linhas.push(
+        `#${it.id_tenant} ${it.nome || ""} | ${it.plano} | ${it.forma_pagamento} | ${it.classe} | ${it.acao_sugerida} | sub=${it.efi_subscription_id || "-"} | dia=${it.dia_vencimento ?? "-"}`
+      );
+    });
+    if (linhas.length <= 5) {
+      linhas.push("(nenhum gap — só ok_cartao / ok_boleto_local)");
+      (j.itens || []).slice(0, 20).forEach((it) => {
+        linhas.push(
+          `#${it.id_tenant} ${it.nome || ""} | ${it.forma_pagamento} | ${it.classe} | dia=${it.dia_vencimento ?? "-"}`
+        );
+      });
+    }
+    return linhas.join("\n");
+  }
+
+  function formatarMigracao(j) {
+    const linhas = [
+      j.dry_run ? "DRY-RUN (nada gravado)" : "EXECUÇÃO",
+      `previstos: ${j.previstos ?? 0} · migrados: ${j.migrados ?? 0}`,
+      "",
+    ];
+    (j.itens || []).forEach((it) => {
+      linhas.push(
+        `#${it.id_tenant} ${it.forma_atual}->boleto dia=${it.dia_vencimento} venc=${it.proximo_vencimento} emissao=${it.proxima_emissao} cancelar_sub=${it.cancelar_sub} emitir_agora=${it.emitir_agora} sub=${it.efi_subscription_id || "-"}`
+      );
+    });
+    if (j.erros && j.erros.length) {
+      linhas.push("", "ERROS:");
+      j.erros.forEach((e) => linhas.push(`#${e.id_tenant}: ${e.erro}`));
+    }
+    return linhas.join("\n");
+  }
+
+  async function carregarInventario() {
+    setStatus("Carregando inventário…");
+    try {
+      const resp = await fetch(cfg.apiInventario, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok || !j.success) throw new Error(j.message || "Falha no inventário");
+      mostrarInventario("Inventário cobrança (Efí × local)", formatarInventario(j));
+      setStatus(`Inventário: ${j.contagem?.total ?? 0} tenant(s).`);
+      setTab("cobrancas");
+    } catch (e) {
+      setStatus(e.message || String(e), true);
+      if (window.Swal) Swal.fire("Erro", e.message || "Falha no inventário.", "error");
+    }
+  }
+
+  async function migrarBoleto(dryRun) {
+    const rotulo = dryRun ? "Dry-run migração boleto" : "Executar migração boleto";
+    if (!dryRun && window.Swal) {
+      const conf = await Swal.fire({
+        title: "Executar migração?",
+        text: "Cancela sub Efí de boleto/Pix e assume calendário local (D-15). Só continue se o dry-run estiver ok.",
+        icon: "warning",
+        showCancelButton: true,
+        confirmButtonText: "Executar",
+        cancelButtonText: "Cancelar",
+      });
+      if (!conf.isConfirmed) return;
+    }
+    setStatus(`${rotulo}…`);
+    try {
+      const resp = await fetch(cfg.apiMigrarBoleto, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ dry_run: !!dryRun }),
+      });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok || !j.success) throw new Error(j.message || "Falha na migração");
+      mostrarInventario(rotulo, formatarMigracao(j));
+      setStatus(
+        dryRun
+          ? `Dry-run: ${j.previstos ?? 0} previsto(s).`
+          : `Migração: ${j.migrados ?? 0} migrado(s).`
+      );
+      setTab("cobrancas");
+      if (!dryRun) await carregar();
+    } catch (e) {
+      setStatus(e.message || String(e), true);
+      if (window.Swal) Swal.fire("Erro", e.message || "Falha na migração.", "error");
+    }
+  }
+
   async function sincronizarEfi() {
     const btn = el("asf_btnSyncEfi");
-    const syncEl = el("asf_cx_sync");
+    const syncEl = el("asf_cx_sync") || el("asf_cob_sync");
     if (btn) btn.disabled = true;
     if (syncEl) {
       syncEl.hidden = false;
@@ -978,7 +1085,8 @@
       if (!resp.ok || !j.success) {
         throw new Error(j.message || "Falha no sync Efí");
       }
-      const msg = `Sync: ${j.consultadas ?? 0} consultada(s) · ${j.alterados ?? 0} alterada(s) · ${j.pagos ?? 0} paga(s).`;
+      const sync = j.sync || j;
+      const msg = `Sync: ${sync.consultadas ?? j.consultadas ?? 0} consultada(s) · ${sync.alterados ?? j.alterados ?? 0} alterada(s) · ${sync.pagos ?? j.pagos ?? 0} paga(s) · assinaturas ${j.assinaturas_consultadas ?? 0}.`;
       if (syncEl) syncEl.textContent = msg;
       setStatus(msg);
       await carregar();
@@ -1444,6 +1552,13 @@
     el("asf_ano_cancel")?.addEventListener("change", carregar);
     el("asf_btnSyncEfi")?.addEventListener("click", sincronizarEfi);
     el("asf_btnSyncCob")?.addEventListener("click", sincronizarEfi);
+    el("asf_btnInventario")?.addEventListener("click", carregarInventario);
+    el("asf_btnMigrarDry")?.addEventListener("click", () => migrarBoleto(true));
+    el("asf_btnMigrarExec")?.addEventListener("click", () => migrarBoleto(false));
+    el("asf_inv_fechar")?.addEventListener("click", () => {
+      const card = el("asf_inv_card");
+      if (card) card.hidden = true;
+    });
     el("asf_cob_busca")?.addEventListener("input", () => {
       filtroCobBusca = (el("asf_cob_busca")?.value || "").trim().toLowerCase();
       if (cache) renderCobrancas(cache.cobrancas);

@@ -66,12 +66,25 @@
         <label>&nbsp;</label>
         <button type="button" class="Cl_BtnPrimario" id="asf_btnSyncCob">Sincronizar pendentes Efí</button>
       </div>
+      <div class="Asf_FiltroHint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;margin-top:4px;">
+        <button type="button" class="Cl_BtnPrimario" id="asf_btnInventario">Inventário cobrança</button>
+        <button type="button" class="Cl_BtnSecundario" id="asf_btnMigrarDry">Dry-run migração boleto</button>
+        <button type="button" class="Cl_BtnSecundario" id="asf_btnMigrarExec" title="Só após aprovar o dry-run">Executar migração boleto</button>
+        <span class="Asf_Muted">Boleto local (D-15) × cartão Efí — revise o dry-run antes de executar.</span>
+      </div>
       <p class="Asf_FiltroHint">
         Só planos ativos que geram cobrança (sem cortesia / desconto vitalício).
         Ao abrir/atualizar, pendentes com charge_id são reconciliados com a Efí (cartão pago sem webhook).
         Nos não emitidos, o motivo aparece abaixo do badge.
       </p>
       <p class="Asf_Hint" id="asf_cob_sync" hidden></p>
+    </div>
+    <div class="Asf_Card" id="asf_inv_card" hidden>
+      <div class="Asf_CardHead">
+        <h3 id="asf_inv_titulo">Inventário / migração</h3>
+        <button type="button" class="Cl_BtnSecundario" id="asf_inv_fechar">Fechar</button>
+      </div>
+      <pre class="Asf_Pre" id="asf_inv_body" style="white-space:pre-wrap;max-height:420px;overflow:auto;margin:0;padding:12px;font-size:12px;"></pre>
     </div>
     <div class="Asf_Kpis" id="asf_cob_kpis"></div>
     <div class="Asf_Card">
@@ -601,8 +614,10 @@
   "apiCancelarAssinatura": url_for("config.assinaturas_cancelar_assinatura"),
   "apiRebaixarAgora": url_for("config.assinaturas_rebaixar_agora"),
   "apiSyncEfi": url_for("config.assinaturas_sincronizar_efi"),
+  "apiInventario": url_for("config.assinaturas_inventario_cobranca"),
+  "apiMigrarBoleto": url_for("config.assinaturas_migrar_boleto_oneshot"),
   "apiAnexarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
   "apiBaixarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/"
 } | tojson }}</script>
-<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=23"></script>
+<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=25"></script>
 {% endblock %}

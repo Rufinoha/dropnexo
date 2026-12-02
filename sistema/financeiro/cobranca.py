@@ -3280,7 +3280,9 @@ def migrar_boletos_para_oneshot(cur, *, dry_run: bool = True, id_tenant: int | N
                     """,
                     (tid_n,),
                 )
-            # Se D-15 já passou e não há fatura do ciclo, emite
+            # Se D-15 já passou e não há fatura do ciclo, tenta emitir (best-effort).
+            # Calendário/cancelamento da sub já foram gravados acima — não desfaz se a Efí falhar.
+            emit_erro = None
             if item["emitir_agora"]:
                 cur.execute(
                     """
@@ -3304,33 +3306,48 @@ def migrar_boletos_para_oneshot(cur, *, dry_run: bool = True, id_tenant: int | N
                         (tid_n, ref, slug),
                     )
                     if not cur.fetchone():
-                        emitir_fatura(
-                            cur,
-                            tid_n,
-                            plano_slug=slug,
-                            forma="boleto",
-                            referencia=ref,
-                            periodicidade=periodo,
-                        )
-                        cur.execute(
-                            """
-                            UPDATE tbl_fatura
-                            SET vencimento_em = %s, atualizado_em = NOW()
-                            WHERE id_tenant = %s AND referencia = %s AND plano_slug = %s
-                              AND status IN ('pendente', 'vencido')
-                            """,
-                            (venc, tid_n, ref, slug),
-                        )
+                        try:
+                            emitir_fatura(
+                                cur,
+                                tid_n,
+                                plano_slug=slug,
+                                forma="boleto",
+                                referencia=ref,
+                                periodicidade=periodo,
+                            )
+                            cur.execute(
+                                """
+                                UPDATE tbl_fatura
+                                SET vencimento_em = %s, atualizado_em = NOW()
+                                WHERE id_tenant = %s AND referencia = %s AND plano_slug = %s
+                                  AND status IN ('pendente', 'vencido')
+                                """,
+                                (venc, tid_n, ref, slug),
+                            )
+                        except Exception as e_emit:
+                            emit_erro = str(e_emit)
+                            log.exception(
+                                "migrar boleto oneshot: calendário ok, emissão falhou tenant=%s",
+                                tid_n,
+                            )
+            item_out = {**item, "emit_erro": emit_erro}
             registrar_efi_log(
                 cur,
                 id_tenant=tid_n,
                 id_fatura=None,
                 direcao="out",
                 operacao="migrar_boleto_oneshot",
-                ok=True,
-                response_resumo=item,
+                ok=emit_erro is None,
+                response_resumo=item_out,
             )
-            feitos.append(item)
+            feitos.append(item_out)
+            if emit_erro:
+                erros.append(
+                    {
+                        "id_tenant": tid_n,
+                        "erro": f"Calendário migrado; emissão pendente: {emit_erro}",
+                    }
+                )
         except Exception as e:
             erros.append({"id_tenant": tid_n, "erro": str(e)})
             log.exception("migrar boleto oneshot tenant=%s", tid_n)
