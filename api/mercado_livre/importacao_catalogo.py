@@ -16,7 +16,12 @@ from api.mercado_livre.import_convite import (
     voltar_conectado,
 )
 from api.mercado_livre.mercado_livre import ML_API_BASE, ML_API_TIMEOUT
-from api.bling.produtos import aplicar_imagens_produto
+from fornecedor.catalogo.catalogo import (
+    aplicar_galeria_produto,
+    salvar_imagens_variante,
+    sincronizar_cache_variante,
+    vincular_variante_padrao_galeria,
+)
 from fornecedor.importacao.servico_importacao import (
     MODULO_CATALOGO,
     ORIGEM_INTEGRACAO,
@@ -81,23 +86,70 @@ def _sku_de_item(item: dict) -> str:
     return str(item.get("id") or "").strip()[:80]
 
 
+def _attr_textos(attr: dict) -> list[str]:
+    """Extrai value_name e values[].name (GTIN multivalorado)."""
+    out: list[str] = []
+    vn = str(attr.get("value_name") or "").strip()
+    if vn and vn.lower() not in {"null", "n/a", "-1"}:
+        out.append(vn)
+    for v in attr.get("values") or []:
+        if isinstance(v, dict):
+            nome = str(v.get("name") or v.get("value_name") or "").strip()
+        else:
+            nome = str(v or "").strip()
+        if nome and nome.lower() not in {"null", "n/a", "-1"}:
+            out.append(nome)
+    return out
+
+
+def _iter_atributos_item(item: dict):
+    """Atributos do item + de cada variação (GTIN costuma ficar na variação)."""
+    for attr in item.get("attributes") or []:
+        if isinstance(attr, dict):
+            yield attr
+    for var in item.get("variations") or []:
+        if not isinstance(var, dict):
+            continue
+        for attr in var.get("attributes") or []:
+            if isinstance(attr, dict):
+                yield attr
+
+
 def _attr_val(item: dict, *ids: str) -> str:
     want = {i.upper() for i in ids}
-    for attr in item.get("attributes") or []:
-        if not isinstance(attr, dict):
-            continue
+    for attr in _iter_atributos_item(item):
         if str(attr.get("id") or "").upper() in want:
-            return str(attr.get("value_name") or "").strip()
+            textos = _attr_textos(attr)
+            if textos:
+                return textos[0]
     return ""
 
 
 def _attr_entry(item: dict, *ids: str) -> dict | None:
     want = {i.upper() for i in ids}
-    for attr in item.get("attributes") or []:
-        if not isinstance(attr, dict):
-            continue
+    for attr in _iter_atributos_item(item):
         if str(attr.get("id") or "").upper() in want:
             return attr
+    return None
+
+
+def _gtin_de_item(item: dict, fiscal: dict | None = None) -> str | None:
+    """GTIN/EAN: atributos (item/variação) → fiscal.ean."""
+    candidatos: list[str] = []
+    for attr in _iter_atributos_item(item):
+        aid = str(attr.get("id") or "").upper()
+        if aid in {"GTIN", "EAN", "UPC", "JAN", "ISBN"}:
+            candidatos.extend(_attr_textos(attr))
+    if fiscal:
+        for k in ("ean", "gtin", "EAN", "GTIN"):
+            if fiscal.get(k):
+                candidatos.append(str(fiscal.get(k)))
+    for raw in candidatos:
+        d = _digitos(raw)
+        if len(d) in (8, 12, 13, 14):
+            return d[:20]
+        if 8 <= len(d) <= 14:
+            return d[:20]
     return None
 
 
@@ -234,25 +286,114 @@ def _digitos(val: Any, lim: int | None = None) -> str:
     return d[:lim] if lim else d
 
 
+def _skus_candidatos_fiscal(item: dict) -> list[str]:
+    """SKUs possíveis para lookup no faturador (item + variações)."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(v: Any) -> None:
+        s = str(v or "").strip()
+        if not s or s in seen:
+            return
+        seen.add(s)
+        out.append(s)
+
+    _add(_sku_de_item(item))
+    _add(_attr_val(item, "SELLER_SKU", "SKU"))
+    _add(item.get("seller_custom_field"))
+    for var in item.get("variations") or []:
+        if not isinstance(var, dict):
+            continue
+        _add(var.get("seller_custom_field"))
+        for attr in var.get("attributes") or []:
+            if not isinstance(attr, dict):
+                continue
+            if str(attr.get("id") or "").upper() in {"SELLER_SKU", "SKU"}:
+                for t in _attr_textos(attr):
+                    _add(t)
+    return out
+
+
+def _extrair_blocos_tax(payload: Any) -> list[dict]:
+    """Normaliza respostas dict/list do fiscal_information em blocos tax_information."""
+    blocos: list[dict] = []
+
+    def _push(obj: Any) -> None:
+        if not isinstance(obj, dict):
+            return
+        tax = obj.get("tax_information") or obj.get("taxInformation")
+        if isinstance(tax, dict) and (tax.get("ncm") or tax.get("cest") or tax.get("ean")):
+            blocos.append(tax)
+            return
+        # o próprio nó já é tax_information
+        if obj.get("ncm") or obj.get("cest") or obj.get("ean") or obj.get("origin_detail"):
+            blocos.append(obj)
+            return
+        for key in ("fiscal_information", "detail", "data", "results", "items", "skus"):
+            filho = obj.get(key)
+            if isinstance(filho, (dict, list)):
+                _walk(filho)
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, list):
+            for it in node:
+                _push(it) if isinstance(it, dict) else None
+                if isinstance(it, (dict, list)):
+                    _walk(it)
+        elif isinstance(node, dict):
+            _push(node)
+
+    _walk(payload)
+    return blocos
+
+
+def _mesclar_tax_em_out(out: dict[str, Any], tax: dict) -> None:
+    if not isinstance(tax, dict):
+        return
+    ncm = _digitos(tax.get("ncm"), 8)
+    cest = _digitos(tax.get("cest"), 7)
+    ean = _digitos(tax.get("ean") or tax.get("gtin"))
+    origem = _digitos(tax.get("origin_detail") or tax.get("originDetail"), 1)
+    if ncm and not out.get("ncm"):
+        out["ncm"] = ncm
+    if cest and not out.get("cest"):
+        out["cest"] = cest
+    if ean and not out.get("ean"):
+        out["ean"] = ean
+    if origem and origem[0] in "012345678" and not out.get("origem_fiscal"):
+        out["origem_fiscal"] = origem[0]
+    for key_src, key_dst in (("net_weight", "peso_liquido_kg"), ("gross_weight", "peso_bruto_kg")):
+        if out.get(key_dst) is not None:
+            continue
+        try:
+            v = tax.get(key_src)
+            if v is not None and str(v).strip() != "":
+                out[key_dst] = Decimal(str(v).replace(",", "."))
+        except (InvalidOperation, ValueError):
+            pass
+    csosn = _digitos(tax.get("csosn") or tax.get("cst"), 4)
+    if csosn and not out.get("icms_situacao"):
+        out["icms_situacao"] = csosn
+
+
 def _buscar_fiscal_ml(token: str, item: dict) -> dict[str, Any]:
-    """NCM/CEST/origem via fiscal_information (item ou SKU)."""
+    """NCM/CEST/origem/EAN via fiscal_information (item ou SKU)."""
+    from urllib.parse import quote
+
     out: dict[str, Any] = {}
     item_id = str(item.get("id") or "").strip()
-    sku = _sku_de_item(item)
-    candidatos: list[str] = []
+    paths: list[str] = []
     if item_id:
-        candidatos.append(f"/items/{item_id}/fiscal_information/detail")
-    if sku:
-        from urllib.parse import quote
+        paths.append(f"/items/{item_id}/fiscal_information/detail")
+    for sku in _skus_candidatos_fiscal(item)[:8]:
+        # evita lookup pelo próprio MLB id (quase nunca é o SKU fiscal)
+        if sku.upper().startswith("MLB") and sku.upper() == item_id.upper():
+            continue
+        paths.append(f"/items/fiscal_information/{quote(sku, safe='')}")
 
-        candidatos.append(f"/items/fiscal_information/{quote(sku, safe='')}")
-
-    data = None
-    for path in candidatos:
+    for path in paths:
         try:
             data = _api_token(token, "GET", path)
-            if isinstance(data, dict):
-                break
         except ErroImportMl as ex:
             if "404" in str(ex) or "not found" in str(ex).lower():
                 continue
@@ -261,43 +402,22 @@ def _buscar_fiscal_ml(token: str, item: dict) -> dict[str, Any]:
         except Exception as ex:
             _log.info("Fiscal ML %s: %s", path, ex)
             continue
+        if data in (None, {}, []):
+            continue
+        for tax in _extrair_blocos_tax(data):
+            _mesclar_tax_em_out(out, tax)
+        if out.get("ncm") or out.get("cest") or out.get("ean"):
+            break
 
-    if not isinstance(data, dict):
-        return out
-
-    tax = data.get("tax_information") or data.get("taxInformation") or {}
-    if not isinstance(tax, dict):
-        # detail pode vir como lista de vínculos
-        detalhe = data.get("fiscal_information") or data.get("detail") or data
-        if isinstance(detalhe, list) and detalhe:
-            first = detalhe[0] if isinstance(detalhe[0], dict) else {}
-            tax = first.get("tax_information") or first
-        elif isinstance(detalhe, dict):
-            tax = detalhe.get("tax_information") or detalhe
-    if not isinstance(tax, dict):
-        tax = {}
-
-    ncm = _digitos(tax.get("ncm") or _attr_val(item, "NCM"), 8)
-    cest = _digitos(tax.get("cest") or _attr_val(item, "CEST"), 7)
-    origem = _digitos(tax.get("origin_detail") or tax.get("originDetail"), 1)
-    if origem and origem[0] in "012345678":
-        out["origem_fiscal"] = origem[0]
-    if ncm:
-        out["ncm"] = ncm
-    if cest:
-        out["cest"] = cest
-
-    for key_src, key_dst in (("net_weight", "peso_liquido_kg"), ("gross_weight", "peso_bruto_kg")):
-        try:
-            v = tax.get(key_src)
-            if v is not None and str(v).strip() != "":
-                out[key_dst] = Decimal(str(v).replace(",", "."))
-        except (InvalidOperation, ValueError):
-            pass
-
-    csosn = _digitos(tax.get("csosn") or tax.get("cst"), 4)
-    if csosn:
-        out["icms_situacao"] = csosn
+    # fallback raro: NCM/CEST como atributo do anúncio
+    if not out.get("ncm"):
+        ncm_attr = _digitos(_attr_val(item, "NCM", "PRODUCT_NCM"), 8)
+        if ncm_attr:
+            out["ncm"] = ncm_attr
+    if not out.get("cest"):
+        cest_attr = _digitos(_attr_val(item, "CEST", "PRODUCT_CEST"), 7)
+        if cest_attr:
+            out["cest"] = cest_attr
     return out
 
 
@@ -545,6 +665,93 @@ def _atributos_variacao(var: dict) -> dict:
     return out
 
 
+def _attr_val_em(attrs: list | None, *ids: str) -> str:
+    want = {i.upper() for i in ids}
+    for attr in attrs or []:
+        if not isinstance(attr, dict):
+            continue
+        if str(attr.get("id") or "").upper() not in want:
+            continue
+        textos = _attr_textos(attr)
+        if textos:
+            return textos[0]
+    return ""
+
+
+def _sku_variacao(var: dict, sku_pai: str, ord_: int) -> str:
+    sku = _attr_val_em(var.get("attributes"), "SELLER_SKU", "SKU")
+    if sku:
+        return sku[:80]
+    custom = str(var.get("seller_custom_field") or "").strip()
+    if custom:
+        return custom[:80]
+    if sku_pai:
+        return f"{sku_pai}-{ord_ + 1}"[:80]
+    return str(var.get("id") or f"var-{ord_ + 1}")[:80]
+
+
+def _gtin_variacao(var: dict) -> str | None:
+    for aid in ("GTIN", "EAN", "UPC", "JAN", "ISBN"):
+        raw = _attr_val_em(var.get("attributes"), aid)
+        d = _digitos(raw)
+        if len(d) in (8, 12, 13, 14) or 8 <= len(d) <= 14:
+            return d[:20]
+    return None
+
+
+def _url_foto_melhor(pic: dict) -> str:
+    best = ""
+    best_area = -1
+    for var in pic.get("variations") or []:
+        if not isinstance(var, dict):
+            continue
+        size = str(var.get("size") or "")
+        m = re.match(r"(\d+)\s*x\s*(\d+)", size, re.I)
+        area = int(m.group(1)) * int(m.group(2)) if m else 0
+        cand = (var.get("secure_url") or var.get("url") or "").strip()
+        if cand and area >= best_area:
+            best_area = area
+            best = cand
+    if not best:
+        best = (pic.get("secure_url") or pic.get("url") or "").strip()
+    if not best.startswith("http"):
+        return ""
+    best = best.replace("http://", "https://", 1)
+    if re.search(r"-O\.(jpg|jpeg|png|webp)$", best, re.I):
+        return re.sub(r"-O\.(jpg|jpeg|png|webp)$", r"-F.\1", best, flags=re.I)
+    return best
+
+
+def _mapa_picture_id_url(item: dict) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for p in item.get("pictures") or []:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()
+        url = _url_foto_melhor(p)
+        if pid and url:
+            out[pid] = url
+    return out
+
+
+def _resolver_id_img_url(mapa: dict[str, int], url: str) -> int | None:
+    u = (url or "").strip()
+    if not u:
+        return None
+    if u in mapa:
+        return int(mapa[u])
+    base = u.split("?")[0]
+    for caminho, id_img in mapa.items():
+        if str(caminho).split("?")[0] == base:
+            return int(id_img)
+        # -O vs -F
+        if re.sub(r"-[OF]\.(jpg|jpeg|png|webp)$", "", str(caminho).split("?")[0], flags=re.I) == re.sub(
+            r"-[OF]\.(jpg|jpeg|png|webp)$", "", base, flags=re.I
+        ):
+            return int(id_img)
+    return None
+
+
 def _garantir_variante_padrao(cur, id_produto: int, id_tenant: int, nome: str) -> int:
     # tbl_produto_variante não tem id_tenant — escopo é id_produto
     cur.execute(
@@ -587,13 +794,13 @@ def _salvar_produto_ml(
     preco = _dec(item.get("price"))
     desc = (item.get("plain_text") or item.get("description") or nome)[:8000]
     marca = _attr_val(item, "BRAND") or None
-    gtin = _attr_val(item, "GTIN", "EAN", "UPC") or None
     ativo = str(item.get("status") or "").lower() == "active"
     formato = "E" if (item.get("variations") or []) else "S"
     medidas = _medidas_de_item(item)
     fiscal = fiscal or {}
-    ncm = (fiscal.get("ncm") or _digitos(_attr_val(item, "NCM"), 8) or None) or None
-    cest = (fiscal.get("cest") or _digitos(_attr_val(item, "CEST"), 7) or None) or None
+    gtin = _gtin_de_item(item, fiscal) or None
+    ncm = (fiscal.get("ncm") or _digitos(_attr_val(item, "NCM", "PRODUCT_NCM"), 8) or None) or None
+    cest = (fiscal.get("cest") or _digitos(_attr_val(item, "CEST", "PRODUCT_CEST"), 7) or None) or None
     origem_fiscal = str(fiscal.get("origem_fiscal") or "0")[:1]
     if origem_fiscal not in "012345678":
         origem_fiscal = "0"
@@ -698,16 +905,20 @@ def _salvar_produto_ml(
         criado = True
 
     vars_ = item.get("variations") or []
+    variantes_criadas: list[tuple[int, dict]] = []  # (id_variante, var_ml)
     if isinstance(vars_, list) and vars_:
         # limpa e recria variações (igual Bling grupo)
+        cur.execute("UPDATE tbl_produto SET id_variante_padrao = NULL WHERE id = %s", (prod_id,))
         cur.execute("DELETE FROM tbl_produto_variante WHERE id_produto = %s", (prod_id,))
         total_estoque = 0
+        primeira_vid: int | None = None
         for ord_, var in enumerate(vars_):
             if not isinstance(var, dict):
                 continue
             atr = _atributos_variacao(var)
             nome_var = " / ".join(f"{k}: {v}" for k, v in atr.items()) or f"Var {ord_ + 1}"
-            sku_var = str(var.get("seller_custom_field") or var.get("id") or f"{sku}-{ord_+1}")[:80]
+            sku_var = _sku_variacao(var, sku, ord_)
+            gtin_var = _gtin_variacao(var) or (gtin if ord_ == 0 else None)
             qtd = int(var.get("available_quantity") or 0)
             total_estoque += max(0, qtd)
             preco_v = _dec(var.get("price"), str(preco))
@@ -715,8 +926,14 @@ def _salvar_produto_ml(
                 """
                 INSERT INTO tbl_produto_variante (
                     id_produto, sku, nome_exibicao, preco, atributos,
-                    ordem, ativo, atualizado_em
-                ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, TRUE, %s)
+                    gtin, ncm, peso_liquido_kg, peso_bruto_kg,
+                    altura_cm, largura_cm, profundidade_cm,
+                    herda_pai, ordem, ativo, atualizado_em
+                ) VALUES (
+                    %s, %s, %s, %s, %s::jsonb,
+                    %s, %s, %s, %s, %s, %s, %s,
+                    TRUE, %s, TRUE, %s
+                )
                 RETURNING id
                 """,
                 (
@@ -725,12 +942,21 @@ def _salvar_produto_ml(
                     nome_var[:200],
                     preco_v,
                     json.dumps(atr, ensure_ascii=False),
+                    gtin_var,
+                    ncm,
+                    peso_liq,
+                    peso_bru,
+                    alt,
+                    larg,
+                    prof,
                     ord_,
                     agora,
                 ),
             )
             vid = int(cur.fetchone()[0])
-            # estoque por variante; total do produto no fim
+            if primeira_vid is None:
+                primeira_vid = vid
+            variantes_criadas.append((vid, var))
             cur.execute(
                 """
                 INSERT INTO tbl_produto_variante_estoque (id_variante, quantidade, atualizado_em)
@@ -739,6 +965,11 @@ def _salvar_produto_ml(
                     quantidade = EXCLUDED.quantidade, atualizado_em = EXCLUDED.atualizado_em
                 """,
                 (vid, max(0, qtd), agora),
+            )
+        if primeira_vid:
+            cur.execute(
+                "UPDATE tbl_produto SET id_variante_padrao = %s, formato = 'E' WHERE id = %s",
+                (primeira_vid, prod_id),
             )
         cur.execute(
             """
@@ -754,36 +985,96 @@ def _salvar_produto_ml(
         cur.execute(
             """
             UPDATE tbl_produto_variante SET
-                sku = %s, nome_exibicao = %s, preco = %s, ativo = %s, atualizado_em = %s
+                sku = %s, nome_exibicao = %s, preco = %s, gtin = COALESCE(%s, gtin),
+                ncm = COALESCE(%s, ncm),
+                peso_liquido_kg = COALESCE(%s, peso_liquido_kg),
+                peso_bruto_kg = COALESCE(%s, peso_bruto_kg),
+                altura_cm = COALESCE(%s, altura_cm),
+                largura_cm = COALESCE(%s, largura_cm),
+                profundidade_cm = COALESCE(%s, profundidade_cm),
+                ativo = %s, atualizado_em = %s
              WHERE id = %s
             """,
-            (sku, nome, preco, ativo, agora, vid),
+            (
+                sku,
+                nome,
+                preco,
+                gtin,
+                ncm,
+                peso_liq,
+                peso_bru,
+                alt,
+                larg,
+                prof,
+                ativo,
+                agora,
+                vid,
+            ),
+        )
+        cur.execute(
+            "UPDATE tbl_produto SET id_variante_padrao = %s, formato = COALESCE(formato, 'S') WHERE id = %s",
+            (vid, prod_id),
         )
         _gravar_estoque(cur, prod_id, vid, int(item.get("available_quantity") or 0))
 
     _upsert_mapa_produto(cur, id_tenant, ml_id, prod_id, sku)
 
     urls = _urls_fotos_ml(item)
+    mapa_url_id: dict[str, int] = {}
     if urls:
-        # Mesmo caminho do Bling: download local síncrono via aplicar_imagens_produto
-        midia = [
-            {"url": u, "tipo": "externa", "bling_anexo_id": None}
-            for u in urls
-            if (u or "").strip().startswith(("http://", "https://"))
-        ]
         try:
-            aplicar_imagens_produto(
+            _, mapa_url_id, _ = aplicar_galeria_produto(
                 cur,
                 id_tenant=id_tenant,
                 id_produto=prod_id,
                 sku=sku,
-                midia_itens=midia,
-                modo_imagem="download",
+                urls=urls,
                 adiar_download=False,
                 id_importacao_lote=id_lote,
             )
+            mapa_url_id = mapa_url_id or {}
         except Exception as ex:
             _log.warning("Fotos ML %s: %s", ml_id, ex)
+            mapa_url_id = {}
+
+    # Vincula fotos específicas de cada variação (picture_ids do ML)
+    if variantes_criadas and mapa_url_id:
+        pic_map = _mapa_picture_id_url(item)
+        for vid, var in variantes_criadas:
+            ids_img: list[int] = []
+            for pid in var.get("picture_ids") or []:
+                url = pic_map.get(str(pid).strip())
+                if not url:
+                    continue
+                id_img = _resolver_id_img_url(mapa_url_id, url)
+                if id_img and id_img not in ids_img:
+                    ids_img.append(id_img)
+            if not ids_img:
+                continue
+            try:
+                salvar_imagens_variante(
+                    cur,
+                    id_variante=vid,
+                    id_produto=prod_id,
+                    ids_imagens=ids_img,
+                    herda_pai=False,
+                )
+                cur.execute(
+                    """
+                    UPDATE tbl_produto_variante
+                       SET herda_pai = FALSE, atualizado_em = %s
+                     WHERE id = %s
+                    """,
+                    (agora, vid),
+                )
+                sincronizar_cache_variante(cur, vid)
+            except Exception as ex:
+                _log.warning("Foto variação ML %s/%s: %s", ml_id, vid, ex)
+    else:
+        try:
+            vincular_variante_padrao_galeria(cur, prod_id)
+        except Exception:
+            pass
 
     return prod_id, criado
 
