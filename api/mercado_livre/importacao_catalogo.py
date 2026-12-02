@@ -293,14 +293,15 @@ def _atributos_variacao(var: dict) -> dict:
 
 
 def _garantir_variante_padrao(cur, id_produto: int, id_tenant: int, nome: str) -> int:
+    # tbl_produto_variante não tem id_tenant — escopo é id_produto
     cur.execute(
         """
         SELECT id FROM tbl_produto_variante
-         WHERE id_produto = %s AND id_tenant = %s
+         WHERE id_produto = %s
          ORDER BY ordem NULLS LAST, id
          LIMIT 1
         """,
-        (id_produto, id_tenant),
+        (id_produto,),
     )
     row = cur.fetchone()
     if row:
@@ -308,11 +309,11 @@ def _garantir_variante_padrao(cur, id_produto: int, id_tenant: int, nome: str) -
     cur.execute(
         """
         INSERT INTO tbl_produto_variante (
-            id_tenant, id_produto, sku, nome_exibicao, atributos, ordem, ativo, atualizado_em
-        ) VALUES (%s, %s, NULL, %s, '{}'::jsonb, 0, TRUE, %s)
+            id_produto, sku, nome_exibicao, atributos, ordem, ativo, atualizado_em
+        ) VALUES (%s, NULL, %s, '{}'::jsonb, 0, TRUE, %s)
         RETURNING id
         """,
-        (id_tenant, id_produto, nome[:200], agora_utc()),
+        (id_produto, nome[:200], agora_utc()),
     )
     return int(cur.fetchone()[0])
 
@@ -403,7 +404,7 @@ def _salvar_produto_ml(
     vars_ = item.get("variations") or []
     if isinstance(vars_, list) and vars_:
         # limpa e recria variações (igual Bling grupo)
-        cur.execute("DELETE FROM tbl_produto_variante WHERE id_produto = %s AND id_tenant = %s", (prod_id, id_tenant))
+        cur.execute("DELETE FROM tbl_produto_variante WHERE id_produto = %s", (prod_id,))
         total_estoque = 0
         for ord_, var in enumerate(vars_):
             if not isinstance(var, dict):
@@ -417,13 +418,12 @@ def _salvar_produto_ml(
             cur.execute(
                 """
                 INSERT INTO tbl_produto_variante (
-                    id_tenant, id_produto, sku, nome_exibicao, preco, atributos,
+                    id_produto, sku, nome_exibicao, preco, atributos,
                     ordem, ativo, atualizado_em
-                ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, TRUE, %s)
+                ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, TRUE, %s)
                 RETURNING id
                 """,
                 (
-                    id_tenant,
                     prod_id,
                     sku_var,
                     nome_var[:200],

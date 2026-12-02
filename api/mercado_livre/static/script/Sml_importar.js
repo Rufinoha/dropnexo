@@ -3,7 +3,9 @@
   if (!root) return;
 
   const TOKEN = root.getAttribute("data-token") || "";
+  const elAuth = document.getElementById("mlimp_auth");
   const elConta = document.getElementById("mlimp_conta");
+  const elSessao = document.getElementById("mlimp_sessao");
   const elConectar = document.getElementById("mlimp_conectar");
   const elDesconectar = document.getElementById("mlimp_desconectar");
   const elListaSec = document.getElementById("mlimp_lista_sec");
@@ -78,21 +80,22 @@
       .join("");
     elResumo.textContent = `${rows.length} anúncio(s) na lista · ${itens.length} no total`;
     elImportar.disabled = !conectado || !rows.length;
-    elTodos.checked = false;
+    if (elTodos) {
+      elTodos.checked = false;
+      elTodos.indeterminate = false;
+    }
   }
 
   function setConectado(ok, conta) {
     conectado = !!ok;
+    if (elAuth) elAuth.hidden = conectado;
     elListaSec.hidden = !conectado;
-    elDesconectar.hidden = !conectado;
+    if (elSessao) elSessao.hidden = !conectado;
     if (conectado) {
       const nick = conta?.nickname || conta?.id || "";
-      elConta.hidden = false;
-      elConta.textContent = nick ? `Conectado: ${nick}` : "Mercado Livre conectado.";
-      if (elConectar) elConectar.textContent = "Reautenticar no Mercado Livre";
-    } else {
-      elConta.hidden = true;
-      if (elConectar) elConectar.textContent = "Autenticar no Mercado Livre";
+      if (elConta) elConta.textContent = nick ? `Conectado: ${nick}` : "Mercado Livre conectado.";
+    } else if (elConta) {
+      elConta.textContent = "";
     }
   }
 
@@ -123,10 +126,14 @@
     const proc = p.processados || 0;
     const pct = total ? Math.min(100, Math.round((proc / total) * 100)) : 0;
     return (
-      `<div style="text-align:left">` +
-      `<p><strong>${proc}</strong> / ${total} processados (${pct}%)</p>` +
-      `<p>Novos: ${p.importados || 0} · Atualizados: ${p.atualizados || 0} · Falhas: ${p.rejeitadas || 0}</p>` +
-      `</div>`
+      `<div class="Mlimp_SwalBody">` +
+      `<div class="Mlimp_SwalBar"><span style="width:${pct}%"></span></div>` +
+      `<p class="Mlimp_SwalMeta"><strong>${proc}</strong> de ${total} · ${pct}%</p>` +
+      `<div class="Mlimp_SwalStats">` +
+      `<span><b>${p.importados || 0}</b> novos</span>` +
+      `<span><b>${p.atualizados || 0}</b> atualizados</span>` +
+      `<span><b>${p.rejeitadas || 0}</b> falhas</span>` +
+      `</div></div>`
     );
   }
 
@@ -139,14 +146,109 @@
     }
   }
 
-  function textoErrosWhatsApp(erros, meta) {
+  function textoLogErros(erros, meta) {
     const linhas = [
-      `DropNexo — falhas importação ML`,
+      `DropNexo — falhas na importação Mercado Livre`,
       meta || "",
       "",
-      ...(erros || []).slice(0, 30).map((e) => `• ${e.ml_id || "?"}: ${e.erro || e}`),
+      ...(erros || []).slice(0, 40).map((e) => `• ${e.ml_id || "?"}: ${e.erro || e}`),
     ];
-    return linhas.filter(Boolean).join("\n").slice(0, 1800);
+    return linhas.filter(Boolean).join("\n").slice(0, 3500);
+  }
+
+  function htmlResultado(prog, erros) {
+    const novos = prog.importados || 0;
+    const atus = prog.atualizados || 0;
+    const falhas = prog.rejeitadas || 0;
+    const ok = falhas === 0;
+    const parcial = falhas > 0 && novos + atus > 0;
+    const titulo = ok ? "Tudo certo" : parcial ? "Concluído com avisos" : "Importação com falhas";
+    const sub = ok
+      ? "Os anúncios selecionados foram gravados no catálogo."
+      : parcial
+        ? "Parte dos anúncios entrou; veja o detalhe das falhas abaixo."
+        : "Nenhum anúncio foi importado. Confira o log para corrigir.";
+    const chip = ok ? "ok" : parcial ? "warn" : "err";
+    return (
+      `<div class="Mlimp_SwalBody">` +
+      `<p class="Mlimp_SwalLead">${esc(titulo)}</p>` +
+      `<p class="Mlimp_SwalSub">${esc(sub)}</p>` +
+      `<div class="Mlimp_SwalStats">` +
+      `<span class="Mlimp_SwalChip Mlimp_SwalChip--ok"><b>${novos}</b> novos</span>` +
+      `<span class="Mlimp_SwalChip Mlimp_SwalChip--info"><b>${atus}</b> atualizados</span>` +
+      `<span class="Mlimp_SwalChip Mlimp_SwalChip--${chip === "ok" ? "ok" : "err"}"><b>${falhas}</b> falhas</span>` +
+      `</div>` +
+      (erros.length
+        ? `<div class="Mlimp_SwalLog"><div class="Mlimp_SwalLogTit">Detalhe das falhas</div><pre>${esc(
+            erros.map((e) => `${e.ml_id || "?"}\n${e.erro || e}`).join("\n\n")
+          )}</pre></div>`
+        : "") +
+      `</div>`
+    );
+  }
+
+  function abrirViaEncaminhar(via, erros, meta) {
+    const corpo = textoLogErros(erros, meta);
+    if (via === "whatsapp") {
+      window.open("https://wa.me/?text=" + encodeURIComponent(corpo), "_blank", "noopener");
+      return;
+    }
+    const assunto = encodeURIComponent("DropNexo — falhas importação Mercado Livre");
+    const body = encodeURIComponent(corpo);
+    window.location.href = `mailto:?subject=${assunto}&body=${body}`;
+  }
+
+  async function oferecerEncaminhar(erros, meta) {
+    await Swal.fire({
+      title: "Encaminhar log",
+      html:
+        `<div class="Mlimp_SwalBody">` +
+        `<p class="Mlimp_SwalSub">Escolha como enviar o detalhe das falhas para análise.</p>` +
+        `<div class="Mlimp_Encaminhar">` +
+        `<button type="button" class="Mlimp_EncBtn Mlimp_EncBtn--wa" data-via="whatsapp">WhatsApp</button>` +
+        `<button type="button" class="Mlimp_EncBtn Mlimp_EncBtn--mail" data-via="email">E-mail</button>` +
+        `</div></div>`,
+      showConfirmButton: false,
+      showCancelButton: true,
+      cancelButtonText: "Fechar",
+      customClass: { popup: "Mlimp_SwalPopup", cancelButton: "Mlimp_SwalBtnGhost" },
+      didOpen: (popup) => {
+        popup.querySelectorAll("[data-via]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const via = btn.getAttribute("data-via");
+            Swal.close();
+            setTimeout(() => abrirViaEncaminhar(via, erros, meta), 80);
+          });
+        });
+      },
+    });
+  }
+
+  async function mostrarResultado(prog, j) {
+    const erros = prog.erros || [];
+    const soFalha =
+      (prog.rejeitadas || 0) > 0 && (prog.importados || 0) + (prog.atualizados || 0) === 0;
+    const icon = soFalha ? "error" : (prog.rejeitadas || 0) > 0 ? "warning" : "success";
+    const result = await Swal.fire({
+      icon,
+      title: "Importação",
+      html: htmlResultado(prog, erros),
+      showCancelButton: erros.length > 0,
+      confirmButtonText: "OK",
+      cancelButtonText: erros.length ? "Encaminhar" : undefined,
+      reverseButtons: true,
+      confirmButtonColor: "#021F81",
+      cancelButtonColor: "#64748b",
+      customClass: {
+        popup: "Mlimp_SwalPopup",
+        confirmButton: "Mlimp_SwalBtnPrim",
+        cancelButton: "Mlimp_SwalBtnSec",
+      },
+      width: 520,
+    });
+    if (result.dismiss === Swal.DismissReason.cancel && erros.length) {
+      await oferecerEncaminhar(erros, `Lote ${prog.numero || j.numero || j.id_lote}`);
+    }
   }
 
   async function importar() {
@@ -163,6 +265,7 @@
       confirmButtonText: "Importar",
       cancelButtonText: "Cancelar",
       confirmButtonColor: "#021F81",
+      customClass: { popup: "Mlimp_SwalPopup" },
     });
     if (!conf.isConfirmed) return;
 
@@ -171,6 +274,7 @@
       html: htmlProgresso({ total: ids.length, processados: 0, importados: 0, atualizados: 0, rejeitadas: 0 }),
       allowOutsideClick: false,
       showConfirmButton: false,
+      customClass: { popup: "Mlimp_SwalPopup" },
       didOpen: () => Swal.showLoading(),
     });
 
@@ -181,36 +285,7 @@
         body: JSON.stringify({ ids }),
       });
       const prog = await pollProgresso(j.id_lote, ids.length);
-      const erros = prog.erros || [];
-      const icon =
-        (prog.rejeitadas || 0) > 0 && (prog.importados || 0) + (prog.atualizados || 0) === 0
-          ? "error"
-          : (prog.rejeitadas || 0) > 0
-            ? "warning"
-            : "success";
-      const html =
-        `<p>Novos: <b>${prog.importados || 0}</b> · Atualizados: <b>${prog.atualizados || 0}</b> · Falhas: <b>${prog.rejeitadas || 0}</b></p>` +
-        (erros.length
-          ? `<pre style="text-align:left;max-height:160px;overflow:auto;font-size:12px;background:#f8fafc;padding:8px;border-radius:8px">${esc(
-              erros.map((e) => `${e.ml_id}: ${e.erro}`).join("\n")
-            )}</pre>`
-          : "");
-
-      const result = await Swal.fire({
-        icon,
-        title: "Importação concluída",
-        html,
-        showCancelButton: erros.length > 0,
-        confirmButtonText: "OK",
-        cancelButtonText: erros.length ? "WhatsApp do erro" : undefined,
-        confirmButtonColor: "#021F81",
-      });
-      if (result.dismiss === Swal.DismissReason.cancel && erros.length) {
-        const txt = encodeURIComponent(
-          textoErrosWhatsApp(erros, `Lote ${prog.numero || j.numero || j.id_lote}`)
-        );
-        window.open("https://wa.me/?text=" + txt, "_blank", "noopener");
-      }
+      await mostrarResultado(prog, j);
     } catch (e) {
       Swal.fire({ icon: "error", title: "Erro", text: e.message, confirmButtonColor: "#021F81" });
     }
@@ -246,9 +321,18 @@
   elStatus?.addEventListener("change", pintar);
   elTodos?.addEventListener("change", () => {
     const on = elTodos.checked;
+    elTodos.indeterminate = false;
     elTbody.querySelectorAll("input.mlimp-chk").forEach((c) => {
       c.checked = on;
     });
+  });
+
+  elTbody?.addEventListener("change", (e) => {
+    if (!e.target.classList.contains("mlimp-chk") || !elTodos) return;
+    const checks = Array.from(elTbody.querySelectorAll("input.mlimp-chk"));
+    const n = checks.filter((c) => c.checked).length;
+    elTodos.checked = checks.length > 0 && n === checks.length;
+    elTodos.indeterminate = n > 0 && n < checks.length;
   });
   elImportar?.addEventListener("click", importar);
   elDesconectar?.addEventListener("click", () => {
