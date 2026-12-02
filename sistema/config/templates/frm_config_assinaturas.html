@@ -67,10 +67,10 @@
         <button type="button" class="Cl_BtnPrimario" id="asf_btnSyncCob">Sincronizar pendentes Efí</button>
       </div>
       <div class="Asf_FiltroHint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;margin-top:4px;">
-        <button type="button" class="Cl_BtnPrimario" id="asf_btnInventario">Inventário cobrança</button>
-        <button type="button" class="Cl_BtnSecundario" id="asf_btnMigrarDry">Dry-run migração boleto</button>
+        <button type="button" class="Cl_BtnPrimario" id="asf_btnInventario">Inventário Efí</button>
+        <button type="button" class="Cl_BtnSecundario" id="asf_btnMigrarDry">Dry-run boleto (Efí→local)</button>
         <button type="button" class="Cl_BtnSecundario" id="asf_btnMigrarExec" title="Só após aprovar o dry-run">Executar migração boleto</button>
-        <span class="Asf_Muted">Boleto local (D-15) × cartão Efí — revise o dry-run antes de executar.</span>
+        <span class="Asf_Muted">Fonte = assinaturas ativas na Efí. Boleto→oneshot D-15; cartão permanece na Efí.</span>
       </div>
       <p class="Asf_FiltroHint">
         Só planos ativos que geram cobrança (sem cortesia / desconto vitalício).
@@ -619,5 +619,5 @@
   "apiAnexarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
   "apiBaixarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/"
 } | tojson }}</script>
-<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=25"></script>
+<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=27"></script>
 {% endblock %}

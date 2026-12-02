@@ -969,24 +969,26 @@
   function formatarInventario(j) {
     const c = j.contagem || {};
     const linhas = [
+      "FONTE: Efí (assinaturas recorrentes) × match DropNexo",
+      j.periodo_efi ? `Período listagem: ${j.periodo_efi.begin} → ${j.periodo_efi.end}` : "",
       "CONTAGEM",
       ...Object.keys(c).map((k) => `  ${k}: ${c[k]}`),
       "",
-      "ITENS (ação ≠ nenhuma / ok)",
+      "ITENS QUE PRECISAM AÇÃO",
     ];
-    (j.itens || []).forEach((it) => {
-      if (it.classe === "ok_cartao" || it.classe === "ok_boleto_local") return;
+    const acao = (j.itens || []).filter(
+      (it) => it.acao_sugerida && it.acao_sugerida !== "nenhuma"
+    );
+    (acao.length ? acao : j.itens || []).forEach((it) => {
       linhas.push(
-        `#${it.id_tenant} ${it.nome || ""} | ${it.plano} | ${it.forma_pagamento} | ${it.classe} | ${it.acao_sugerida} | sub=${it.efi_subscription_id || "-"} | dia=${it.dia_vencimento ?? "-"}`
+        `sub=${it.efi_subscription_id || "-"} | Efí=${it.forma_efi || "?"} ${it.status_efi || ""} | ` +
+          `#${it.id_tenant ?? "?"} ${it.nome || ""} | local=${it.forma_local || "-"} | ` +
+          `${it.classe} → ${it.acao_sugerida}`
       );
     });
-    if (linhas.length <= 5) {
-      linhas.push("(nenhum gap — só ok_cartao / ok_boleto_local)");
-      (j.itens || []).slice(0, 20).forEach((it) => {
-        linhas.push(
-          `#${it.id_tenant} ${it.nome || ""} | ${it.forma_pagamento} | ${it.classe} | dia=${it.dia_vencimento ?? "-"}`
-        );
-      });
+    if (j.list_erros && j.list_erros.length) {
+      linhas.push("", "ERROS LISTAGEM EFI:");
+      j.list_erros.forEach((e) => linhas.push(`  ${e}`));
     }
     return linhas.join("\n");
   }
@@ -1018,8 +1020,9 @@
       });
       const j = await resp.json().catch(() => ({}));
       if (!resp.ok || !j.success) throw new Error(j.message || "Falha no inventário");
-      mostrarInventario("Inventário cobrança (Efí × local)", formatarInventario(j));
-      setStatus(`Inventário: ${j.contagem?.total ?? 0} tenant(s).`);
+      mostrarInventario("Inventário Efí (assinaturas × DropNexo)", formatarInventario(j));
+      const tot = j.contagem?.total_efi ?? j.contagem?.total ?? 0;
+      setStatus(`Inventário Efí: ${tot} assinatura(s).`);
       setTab("cobrancas");
     } catch (e) {
       setStatus(e.message || String(e), true);
@@ -1048,8 +1051,16 @@
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ dry_run: !!dryRun }),
       });
-      const j = await resp.json().catch(() => ({}));
-      if (!resp.ok || !j.success) throw new Error(j.message || "Falha na migração");
+      const raw = await resp.text();
+      let j = {};
+      try {
+        j = raw ? JSON.parse(raw) : {};
+      } catch {
+        j = { message: raw.slice(0, 300) || `HTTP ${resp.status}` };
+      }
+      if (!resp.ok || !j.success) {
+        throw new Error(j.message || `Falha na migração (HTTP ${resp.status}).`);
+      }
       mostrarInventario(rotulo, formatarMigracao(j));
       setStatus(
         dryRun

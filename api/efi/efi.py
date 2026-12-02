@@ -679,8 +679,40 @@ def cancelar_assinatura(subscription_id: str) -> dict:
     return _raise_resp(_cliente().cancel_subscription(params={"id": int(sub)}))
 
 
+def listar_cobrancas_efi(
+    *,
+    begin_date: str,
+    end_date: str,
+    charge_type: str = "subscription",
+    status: str | None = None,
+    page: int = 1,
+    limit: int = 100,
+) -> dict:
+    """Lista cobranças Efí (API Cobranças). charge_type: subscription|billet|card|…"""
+    params: dict[str, Any] = {
+        "charge_type": (charge_type or "subscription").strip(),
+        "begin_date": begin_date,
+        "end_date": end_date,
+        "page": max(1, int(page or 1)),
+        "limit": max(1, min(100, int(limit or 100))),
+    }
+    if status:
+        params["status"] = str(status).strip()
+    resp = _raise_resp(_cliente().list_charges(params=params))
+    data = resp.get("data") if isinstance(resp, dict) else None
+    if isinstance(data, list):
+        charges = data
+    elif isinstance(data, dict):
+        charges = data.get("charges") or data.get("data") or []
+    else:
+        charges = resp.get("charges") if isinstance(resp, dict) else []
+    if not isinstance(charges, list):
+        charges = []
+    return {"charges": charges, "raw": resp, "page": params["page"]}
+
+
 def consultar_assinatura(subscription_id: str) -> dict:
-    """Detalhe da assinatura Efí (status + charge atual, quando existir)."""
+    """Detalhe da assinatura Efí (status, forma, charge atual, custom_id)."""
     sub = str(subscription_id or "").strip()
     if not sub.isdigit():
         raise RuntimeError("Assinatura Efí ausente.")
@@ -700,16 +732,41 @@ def consultar_assinatura(subscription_id: str) -> dict:
     data = resp.get("data") if isinstance(resp, dict) else None
     data = data if isinstance(data, dict) else (resp if isinstance(resp, dict) else {})
     charge = data.get("charge") if isinstance(data.get("charge"), dict) else {}
+    if not charge and isinstance(data.get("charges"), list) and data["charges"]:
+        last = data["charges"][-1]
+        if isinstance(last, dict):
+            charge = last
     if not charge and isinstance(data.get("history"), list) and data["history"]:
         last = data["history"][-1]
         if isinstance(last, dict):
             charge = last
-    status = str(data.get("status") or charge.get("status") or "").lower()
+    status = str(data.get("status") or "").lower()
+    # payment pode vir string ("credit_card"/"banking_billet") ou payment_method
+    pay_raw = data.get("payment") or data.get("payment_method") or charge.get("payment") or ""
+    if isinstance(pay_raw, dict):
+        if pay_raw.get("credit_card") or pay_raw.get("banking_billet"):
+            forma = "cartao" if pay_raw.get("credit_card") else "boleto"
+        else:
+            forma = ""
+    else:
+        pay_s = str(pay_raw or "").strip().lower()
+        if pay_s in ("credit_card", "card", "cartao"):
+            forma = "cartao"
+        elif pay_s in ("banking_billet", "billet", "boleto"):
+            forma = "boleto"
+        else:
+            forma = ""
+    custom = str(data.get("custom_id") or (data.get("metadata") or {}).get("custom_id") or "").strip()
     return {
         "subscription_id": str(data.get("subscription_id") or sub),
         "status": status,
+        "forma_efi": forma,
+        "payment_raw": pay_raw if not isinstance(pay_raw, dict) else forma,
+        "custom_id": custom,
         "charge_id": str(charge.get("id") or charge.get("charge_id") or ""),
         "charge_status": str(charge.get("status") or "").lower(),
+        "next_expire_at": data.get("next_expire_at") or data.get("expire_at"),
+        "next_execution": data.get("next_execution") or data.get("first_execution"),
         "raw": data,
     }
 
