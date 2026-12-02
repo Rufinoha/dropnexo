@@ -1381,7 +1381,7 @@
     el.cest.value = d.cest || "";
     if (el.origem_fiscal) {
       const o = String(d.origem_fiscal ?? "").trim();
-      el.origem_fiscal.value = /^[0-8]$/.test(o) ? o : "";
+      el.origem_fiscal.value = /^[0-8]$/.test(o) ? o : "0";
     }
     if (el.cfop) el.cfop.value = d.cfop || "";
     if (el.icms_situacao) el.icms_situacao.value = d.icms_situacao || "";

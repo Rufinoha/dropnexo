@@ -315,6 +315,10 @@ _HOSTS_CDN_IMAGEM = (
     "olist.com",
     "googleapis.com",
     "googleusercontent.com",
+    "mlstatic.com",
+    "mercadolivre.com",
+    "mercadolivre.com.br",
+    "mercadolibre.com",
 )
 _EXT_ARQUIVO_IMAGEM = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
 _PROXY_MEM_CACHE: dict[str, tuple[float, bytes, str]] = {}
@@ -335,6 +339,8 @@ def _referer_para_cdn(url: str) -> str | None:
         return "https://ibb.co/"
     if host in ("ibb.co", "imgbb.com"):
         return "https://ibb.co/"
+    if "mlstatic.com" in host or "mercadolivre" in host or "mercadolibre" in host:
+        return "https://www.mercadolivre.com.br/"
     return None
 
 

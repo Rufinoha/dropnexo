@@ -263,7 +263,7 @@
             <label for="origem_fiscal">Origem fiscal</label>
             <select id="origem_fiscal">
               <option value="">(selecione)</option>
-              <option value="0">0 - Nacional, exceto as indicadas nos códigos 3, 4, 5 e 8</option>
+              <option value="0" selected>0 - Nacional, exceto as indicadas nos códigos 3, 4, 5 e 8</option>
               <option value="1">1 - Estrangeira - Importação direta, exceto a indicada no código 6</option>
               <option value="2">2 - Estrangeira - Adquirida no mercado interno, exceto a indicada no código 7</option>
               <option value="3">3 - Nacional, mercadoria ou bem com Conteúdo de Importação superior a 40% e inferior ou igual a 70%</option>
@@ -369,6 +369,6 @@
   {% endif %}
   <script src="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js"></script>
   <script src="{{ url_for('fn_catalogo.static', filename='script/Scatalogo_descricao_editor.js') }}?v=1"></script>
-  <script src="{{ url_for('fn_catalogo.static', filename='script/Scatalogo_apoio.js') }}?v=40"></script>
+  <script src="{{ url_for('fn_catalogo.static', filename='script/Scatalogo_apoio.js') }}?v=41"></script>
 </body>
 </html>
