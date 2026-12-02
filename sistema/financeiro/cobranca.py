@@ -3585,22 +3585,110 @@ def migrar_boletos_para_oneshot(cur, *, dry_run: bool = True, id_tenant: int | N
         except Exception as e:
             erros.append({"id_tenant": tid_n, "erro": str(e)})
             log.exception("migrar boleto oneshot tenant=%s", tid_n)
+
+    # --- Limpeza local: boleto na Efí já cancelado, mas DropNexo ainda guarda sub_id ---
+    # Sem limpar, o job D-15 pula o tenant (exige efi_subscription_id vazio).
+    ativos_por_tenant: dict[int, set[str]] = {}
+    for a in efi.get("assinaturas") or []:
+        tenant = a.get("tenant")
+        if not tenant or not a.get("ativa"):
+            continue
+        tid = int(tenant["id_tenant"])
+        ativos_por_tenant.setdefault(tid, set()).add((a.get("forma_efi") or "").lower())
+
+    cur.execute(
+        """
+        SELECT t.id, COALESCE(t.nome_fantasia, t.nome, ''),
+               COALESCE(tc.efi_subscription_id, ''), tc.dia_vencimento, tc.inicio_cobranca,
+               COALESCE(tc.migrado_boleto_oneshot, FALSE)
+        FROM tbl_tenant t
+        JOIN tbl_tenant_cobranca tc ON tc.id_tenant = t.id
+        WHERE t.plano IN ('professional', 'scale', 'enterprise')
+          AND lower(COALESCE(tc.forma_pagamento, 'boleto')) IN ('boleto', 'pix')
+          AND COALESCE(tc.efi_subscription_id, '') ~ '^[0-9]+$'
+        ORDER BY t.id
+        """
+    )
+    limpezas = []
+    for tid, nome, sub, dia, inicio, migrado in cur.fetchall():
+        tid_n = int(tid)
+        if id_tenant and tid_n != int(id_tenant):
+            continue
+        formas_ativas = ativos_por_tenant.get(tid_n) or set()
+        if "cartao" in formas_ativas:
+            # tem cartão ativo na Efí — não mexe
+            continue
+        if "boleto" in formas_ativas:
+            # ainda tem boleto ativo (já coberto no bloco acima)
+            continue
+        dia_n = _dia_aniversario_tenant(cur, tid_n, dia, inicio)
+        item_l = {
+            "id_tenant": tid_n,
+            "nome": nome,
+            "forma_efi": "boleto_canceled",
+            "forma_nova": "boleto",
+            "dia_vencimento": dia_n,
+            "efi_subscription_id": str(sub),
+            "cancelar_sub": False,
+            "limpar_sub_local": True,
+            "acao": "limpar_sub_cancelada_efi",
+            "ja_migrado_flag": bool(migrado),
+            "fonte": "efi_canceled_cleanup",
+        }
+        limpezas.append(item_l)
+        previstos.append(item_l)
+        if dry_run:
+            continue
+        try:
+            cur.execute(
+                """
+                UPDATE tbl_tenant_cobranca
+                SET forma_pagamento = 'boleto',
+                    efi_subscription_id = NULL,
+                    efi_plan_id = NULL,
+                    assinatura_status = 'ativa',
+                    cancelado_em = NULL,
+                    migrado_boleto_oneshot = TRUE,
+                    dia_vencimento = %s,
+                    atualizado_em = NOW()
+                WHERE id_tenant = %s
+                """,
+                (dia_n, tid_n),
+            )
+            registrar_efi_log(
+                cur,
+                id_tenant=tid_n,
+                id_fatura=None,
+                direcao="out",
+                operacao="migrar_boleto_oneshot_limpeza",
+                ok=True,
+                response_resumo=item_l,
+            )
+            feitos.append(item_l)
+        except Exception as e:
+            erros.append({"id_tenant": tid_n, "erro": str(e)})
+            log.exception("limpeza boleto oneshot tenant=%s", tid_n)
+
+    resumo["limpezas_sub_cancelada"] = len(limpezas)
+
     msg = (
-        f"Dry-run: {len(previstos)} assinatura(s) boleto ativa(s) na Efí para migrar."
+        f"Dry-run: {len(previstos)} item(ns) "
+        f"({resumo['ativas_boleto']} boleto ativo + {len(limpezas)} limpeza sub cancelada)."
         if dry_run
-        else f"Migração: {len(feitos)} migrado(s), {len(erros)} com aviso/erro."
+        else f"Migração: {len(feitos)} aplicado(s), {len(erros)} com aviso/erro."
     )
     if not previstos and dry_run:
         msg = (
-            "Dry-run: nenhuma assinatura boleto ativa na Efí para migrar. "
+            "Dry-run: nada pendente. "
             f"Vistas={efi.get('total_subs')}: "
             f"cartão_ativo={resumo['ativas_cartao']}, "
             f"boleto_ativo={resumo['ativas_boleto']}, "
             f"forma_vazia={resumo['ativas_forma_vazia']}, "
-            f"inativas={resumo['inativas']}."
+            f"inativas={resumo['inativas']}, "
+            f"limpezas={len(limpezas)}."
         )
     if not dry_run and not feitos and not previstos:
-        msg = "Nada a migrar: zero boleto ativo na Efí com match local."
+        msg = "Nada a migrar/limpar."
     return {
         "ok": True,
         "dry_run": dry_run,
@@ -3846,7 +3934,8 @@ def job_financeiro_diario(cur) -> dict:
         WHERE t.plano IN ('professional', 'scale', 'enterprise')
           AND p.valor_centavos > 0
           AND lower(COALESCE(tc.forma_pagamento, 'boleto')) IN ('boleto', 'pix')
-          AND COALESCE(tc.efi_subscription_id, '') = ''
+          -- Boleto é calendário DropNexo: não pular por efi_subscription_id residual
+          -- (subs boleto na Efí já canceladas ainda deixavam o id e bloqueavam o D-15).
           AND COALESCE(tc.assinatura_status, '') <> 'cancelada'
           AND NOT (
             COALESCE(t.eh_fornecedor_fundador, FALSE)

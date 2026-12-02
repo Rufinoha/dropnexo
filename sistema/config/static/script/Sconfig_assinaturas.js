@@ -1011,11 +1011,18 @@
       });
     }
     (j.itens || []).forEach((it) => {
-      linhas.push(
-        `#${it.id_tenant} ${it.nome || ""} | sub=${it.efi_subscription_id || "-"} | ` +
-          `dia=${it.dia_vencimento} venc=${it.proximo_vencimento} emissao=${it.proxima_emissao} | ` +
-          `cancelar_sub=${it.cancelar_sub} emitir_agora=${it.emitir_agora}`
-      );
+      if (it.limpar_sub_local || it.acao === "limpar_sub_cancelada_efi") {
+        linhas.push(
+          `#${it.id_tenant} ${it.nome || ""} | LIMPAR sub local ${it.efi_subscription_id || "-"} ` +
+            `(Efí já canceled) | dia=${it.dia_vencimento}`
+        );
+      } else {
+        linhas.push(
+          `#${it.id_tenant} ${it.nome || ""} | sub=${it.efi_subscription_id || "-"} | ` +
+            `dia=${it.dia_vencimento} venc=${it.proximo_vencimento} emissao=${it.proxima_emissao} | ` +
+            `cancelar_sub=${it.cancelar_sub} emitir_agora=${it.emitir_agora}`
+        );
+      }
     });
     if (j.erros && j.erros.length) {
       linhas.push("", "ERROS/AVISOS:");
