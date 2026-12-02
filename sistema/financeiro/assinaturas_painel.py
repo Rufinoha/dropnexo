@@ -242,15 +242,22 @@ def _situacao_sem_fatura_mes(
 
     # Cobertura encerrou e ainda não há fatura do novo ciclo
     if fim_cob and hoje >= fim_cob:
+        if forma in ("boleto", "pix"):
+            motivo = (
+                f"Ciclo {cob.get('referencia') or ''} encerrou em {_fmt_data_br(fim_cob)}; "
+                "boleto do novo ciclo ainda não foi emitido (job D-15 ou botão Emitir)."
+            )
+        else:
+            motivo = (
+                f"Ciclo {cob.get('referencia') or ''} encerrou em {_fmt_data_br(fim_cob)}; "
+                "nova cobrança ainda não apareceu (Efí/webhook — use Sincronizar)."
+            )
         return {
             "tipo": "problema",
             "cobranca_enviada_label": "Não",
             "status_label": "Não emitida",
             "status_grupo": "nao_emitida",
-            "motivo": (
-                f"Ciclo {cob.get('referencia') or ''} encerrou em {_fmt_data_br(fim_cob)}; "
-                "nova cobrança ainda não apareceu (Efí/webhook)."
-            ),
+            "motivo": motivo,
             "proxima_em": fim_cob,
         }
 

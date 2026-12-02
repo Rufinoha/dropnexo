@@ -3683,60 +3683,6 @@ def assinaturas_sincronizar_efi():
         conn.close()
 
 
-@config_bp.get(f"{ASSINATURAS_PREFIX}/inventario-cobranca")
-@login_obrigatorio()
-def assinaturas_inventario_cobranca():
-    """Dry-run: classifica gaps Efí × local (boleto com sub, pix, cartão sem sub…)."""
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import inventario_cobranca_gaps
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        out = inventario_cobranca_gaps(cur)
-        return jsonify(success=True, **out)
-    except Exception as e:
-        _log.exception("inventario cobranca")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{ASSINATURAS_PREFIX}/migrar-boleto-oneshot")
-@login_obrigatorio()
-def assinaturas_migrar_boleto_oneshot():
-    """Migra boleto/Pix com sub Efí → calendário local. dry_run=1 (padrão) só lista."""
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import migrar_boletos_para_oneshot
-
-    body = request.get_json(silent=True) or {}
-    dry = body.get("dry_run", True)
-    if isinstance(dry, str):
-        dry = dry.strip().lower() not in ("0", "false", "nao", "não", "no")
-    try:
-        id_tenant = int(body.get("id_tenant") or 0) or None
-    except (TypeError, ValueError):
-        id_tenant = None
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        out = migrar_boletos_para_oneshot(cur, dry_run=bool(dry), id_tenant=id_tenant)
-        if not dry:
-            conn.commit()
-        else:
-            conn.rollback()
-        return jsonify(success=True, **out)
-    except Exception as e:
-        conn.rollback()
-        _log.exception("migrar boleto oneshot")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
 @config_bp.post(f"{ASSINATURAS_PREFIX}/cancelar-fatura")
 @login_obrigatorio()
 def assinaturas_cancelar_fatura():
@@ -3888,6 +3834,39 @@ def assinaturas_criar_efi():
         conn.rollback()
         _log.exception("criar assinatura efi tenant=%s", id_tenant)
         return jsonify(success=False, message=str(e) or "Não foi possível criar a assinatura na Efí."), 500
+    finally:
+        conn.close()
+
+
+@config_bp.post(f"{ASSINATURAS_PREFIX}/emitir-cobranca")
+@login_obrigatorio()
+def assinaturas_emitir_cobranca():
+    """Emite cobrança do ciclo (boleto) ou reconcilia cartão Efí — para linhas 'Não emitida'."""
+    if (r := _exigir_dev()) is not None:
+        return r
+    from sistema.financeiro.cobranca import emitir_cobranca_admin
+
+    body = request.get_json(silent=True) or {}
+    try:
+        id_tenant = int(body.get("id_tenant") or 0)
+    except (TypeError, ValueError):
+        id_tenant = 0
+    if id_tenant <= 0:
+        return jsonify(success=False, message="Tenant inválido."), 400
+
+    conn = Var_ConectarBanco()
+    try:
+        cur = conn.cursor()
+        out = emitir_cobranca_admin(cur, id_tenant)
+        conn.commit()
+        return jsonify(success=True, **out)
+    except ValueError as e:
+        conn.rollback()
+        return jsonify(success=False, message=str(e)), 400
+    except Exception as e:
+        conn.rollback()
+        _log.exception("emitir cobranca admin tenant=%s", id_tenant)
+        return jsonify(success=False, message=str(e) or "Não foi possível emitir a cobrança."), 500
     finally:
         conn.close()
 

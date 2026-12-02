@@ -3,7 +3,7 @@
 {% set nav_ativo = 'config' %}
 {% block topbar_title %}Assinaturas e faturamento{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_assinaturas.css') }}?v=23" />
+<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_assinaturas.css') }}?v=24" />
 {% endblock %}
 {% block content %}
 <div class="Cl_ContainerApoio cl-page-principal Asf_Wrap">
@@ -66,30 +66,19 @@
         <label>&nbsp;</label>
         <button type="button" class="Cl_BtnPrimario" id="asf_btnSyncCob">Sincronizar pendentes Efí</button>
       </div>
-      <div class="Asf_FiltroHint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;margin-top:4px;">
-        <button type="button" class="Cl_BtnPrimario" id="asf_btnInventario">Inventário Efí</button>
-        <button type="button" class="Cl_BtnSecundario" id="asf_btnMigrarDry">Dry-run boleto (Efí→local)</button>
-        <button type="button" class="Cl_BtnSecundario" id="asf_btnMigrarExec" title="Só após aprovar o dry-run">Executar migração boleto</button>
-        <span class="Asf_Muted">Fonte = assinaturas ativas na Efí. Boleto→oneshot D-15; cartão permanece na Efí.</span>
-      </div>
-      <p class="Asf_FiltroHint">
-        Só planos ativos que geram cobrança (sem cortesia / desconto vitalício).
-        Ao abrir/atualizar, pendentes com charge_id são reconciliados com a Efí (cartão pago sem webhook).
-        Nos não emitidos, o motivo aparece abaixo do badge.
-      </p>
       <p class="Asf_Hint" id="asf_cob_sync" hidden></p>
-    </div>
-    <div class="Asf_Card" id="asf_inv_card" hidden>
-      <div class="Asf_CardHead">
-        <h3 id="asf_inv_titulo">Inventário / migração</h3>
-        <button type="button" class="Cl_BtnSecundario" id="asf_inv_fechar">Fechar</button>
-      </div>
-      <pre class="Asf_Pre" id="asf_inv_body" style="white-space:pre-wrap;max-height:420px;overflow:auto;margin:0;padding:12px;font-size:12px;"></pre>
     </div>
     <div class="Asf_Kpis" id="asf_cob_kpis"></div>
     <div class="Asf_Card">
-      <div class="Asf_CardHead">
-        <h3>Cobranças do mês</h3>
+      <div class="Asf_CardHead Asf_CardHead--cob">
+        <div class="Asf_CardHeadLeft">
+          <h3>Cobranças do mês</h3>
+          <div class="Asf_SubTabs" role="tablist" aria-label="Forma de pagamento">
+            <button type="button" class="Asf_SubTab is-active" data-cob-forma="boleto" role="tab" aria-selected="true">Boletos</button>
+            <button type="button" class="Asf_SubTab" data-cob-forma="cartao" role="tab" aria-selected="false">Cartão</button>
+            <button type="button" class="Asf_SubTab" data-cob-forma="ambos" role="tab" aria-selected="false">Ambos</button>
+          </div>
+        </div>
         <span class="Asf_Hint" id="asf_cob_hint">—</span>
       </div>
       <div class="Asf_TabelaWrap">
@@ -611,13 +600,12 @@
   "apiDetalhe": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
   "apiTenant": url_for("config.assinaturas_faturamento_pagina") ~ "/tenant/",
   "apiCriarEfi": url_for("config.assinaturas_criar_efi"),
+  "apiEmitirCobranca": url_for("config.assinaturas_emitir_cobranca"),
   "apiCancelarAssinatura": url_for("config.assinaturas_cancelar_assinatura"),
   "apiRebaixarAgora": url_for("config.assinaturas_rebaixar_agora"),
   "apiSyncEfi": url_for("config.assinaturas_sincronizar_efi"),
-  "apiInventario": url_for("config.assinaturas_inventario_cobranca"),
-  "apiMigrarBoleto": url_for("config.assinaturas_migrar_boleto_oneshot"),
   "apiAnexarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
   "apiBaixarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/"
 } | tojson }}</script>
-<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=30"></script>
+<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=34"></script>
 {% endblock %}

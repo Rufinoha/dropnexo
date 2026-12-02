@@ -95,6 +95,41 @@
   padding-bottom: 8px;
   border-bottom: 1px solid #f1f5f9;
 }
+.Asf_CardHead--cob {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.Asf_CardHeadLeft {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.Asf_SubTabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.Asf_SubTab {
+  border: 1px solid #dbe3ee;
+  background: #f8fafc;
+  color: #475569;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.2;
+}
+.Asf_SubTab:hover {
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+.Asf_SubTab.is-active {
+  background: #1c2e3c;
+  border-color: #1c2e3c;
+  color: #fff;
+}
 .Asf_CardHead h3 {
   margin: 0;
   font-size: 0.95rem;
