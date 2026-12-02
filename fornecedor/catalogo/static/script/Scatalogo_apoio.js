@@ -1,4 +1,5 @@
 (function () {
+  const MAX_IMAGENS = 10;
   let idProduto = null;
   let nivelModal = 1;
   let atributosProduto = [];
@@ -512,7 +513,8 @@
 
   function syncModoImagem() {
     // Link e upload são só formas de incluir — ambos gravam arquivo no DropNexo.
-    const podeIncluir = !!idProduto;
+    const cheio = galeriaImagens.length >= MAX_IMAGENS;
+    const podeIncluir = !!idProduto && !cheio;
     document.querySelectorAll('input[name="img_modo"]').forEach((r) => {
       const opt = r.closest(".Cat_ImgModoOpt");
       r.disabled = !podeIncluir;
@@ -525,7 +527,7 @@
 
   document.querySelectorAll('input[name="img_modo"]').forEach((r) => {
     r.addEventListener("change", () => {
-      syncAvisoImagens();
+      syncModoImagem();
     });
   });
   syncModoImagem();
@@ -640,10 +642,7 @@
 
   function renderGaleria() {
     if (!el.galeria_imagens) return;
-    if (el.imgContador) {
-      const n = galeriaImagens.length;
-      el.imgContador.textContent = n === 1 ? "1 imagem" : `${n} imagens`;
-    }
+    if (el.imgContador) el.imgContador.textContent = `${galeriaImagens.length} / ${MAX_IMAGENS} imagens`;
     syncImagemHidden();
     syncModoImagem();
     if (!galeriaImagens.length) {
@@ -802,7 +801,8 @@
     if (!el.avisoImgSalvar) return;
     el.avisoImgSalvar.style.display = idProduto ? "none" : "block";
     const modo = document.querySelector('input[name="img_modo"]:checked')?.value || "link";
-    const desabilitado = !idProduto || imgBusy;
+    const cheio = galeriaImagens.length >= MAX_IMAGENS;
+    const desabilitado = !idProduto || cheio || imgBusy;
     if (el.btnImgLink) el.btnImgLink.disabled = desabilitado || modo !== "link";
     if (el.btnImgUpload) el.btnImgUpload.disabled = desabilitado || modo !== "upload";
     if (!imgBusy) syncModoImagem();

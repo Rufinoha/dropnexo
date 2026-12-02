@@ -4,14 +4,10 @@
   let ano = 0;
   let mes = 0;
   let anoFaturado = 0;
-  let loteAtual = null;
-  let loteNfFile = null;
-  let loteCompFile = null;
 
   const MESES = ["", "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
   const painel = document.getElementById("com_painel");
   const tabs = document.getElementById("com_tabs");
-  const loteModal = document.getElementById("com_lote_modal");
 
   function brl(cents) {
     return (Number(cents || 0) / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -30,14 +26,6 @@
       .replace(/"/g, "&quot;");
   }
 
-  function planosAtivos() {
-    return dados?.planos_ativos || dados?.previsoes || [];
-  }
-
-  function somaCentavos(lista, campo) {
-    return (lista || []).reduce((s, i) => s + Number(i?.[campo] || 0), 0);
-  }
-
   function resumo() {
     const frase = document.getElementById("com_frase");
     const aviso = document.getElementById("com_aviso");
@@ -46,7 +34,7 @@
     const nAberto = document.getElementById("com_n_aberto");
     const nFat = document.getElementById("com_n_faturado");
     const nInad = document.getElementById("com_n_inad");
-    if (nPrev) nPrev.textContent = String(planosAtivos().length);
+    if (nPrev) nPrev.textContent = String((dados.previsoes || []).length);
     if (nAberto) nAberto.textContent = String((dados.abertos || []).length);
     if (nFat) nFat.textContent = String((dados.faturados || []).length);
     if (nInad) nInad.textContent = String((dados.inadimplentes || []).length);
@@ -57,16 +45,6 @@
         ? `Novas comissões vão para ${dados.pai_nome}. Aqui ficam só os valores que já estavam em aberto.`
         : "";
     }
-    const elPrev = document.getElementById("com_total_prev");
-    const elAberto = document.getElementById("com_total_aberto");
-    const totalPrev =
-      Number(dados.total_previsto_centavos) ||
-      somaCentavos(planosAtivos(), "valor_comissao_centavos");
-    const totalAberto =
-      Number(dados.total_aberto_centavos) ||
-      somaCentavos(dados.abertos || [], "valor_comissao_centavos");
-    if (elPrev) elPrev.textContent = brl(totalPrev);
-    if (elAberto) elAberto.textContent = brl(totalAberto);
   }
 
   function tabela(cols, rows, vazio) {
@@ -107,27 +85,22 @@
     </div>`;
   }
 
-  function htmlPlanosAtivos() {
-    const rows = planosAtivos().map((i, idx) => {
-      const st = esc(i.status_label || "Plano ativo");
+  function htmlPrevisao() {
+    const rows = (dados.previsoes || []).map((i, idx) => {
       return `<tr>
         <td>${esc(i.vendedor)}${viaDe(i)}</td>
         <td>${esc(i.plano || "—")}</td>
         <td>${dataBr(i.vencimento_em)}</td>
         <td>${brl(i.valor_pago_centavos)}</td>
         <td><button type="button" class="Fin_ComLink" data-prev="${idx}">${brl(i.valor_comissao_centavos)}</button></td>
-        <td><span class="Fin_Meta">${st}</span></td>
       </tr>`;
     });
-    return (
-      htmlFiltroPeriodo() +
-      `<p class="Fin_Meta Fin_FiltroNota">Vendedores com plano ativo na sua rede e nos fornecedores indicados.</p>` +
-      tabela(
-        ["Vendedor", "Plano", "Vencimento", "Mensalidade", "Previsão", "Situação"],
-        rows,
-        "Nenhum plano ativo na rede neste período."
-      )
-    );
+    const [hy, hm] = String(dados.hoje || "").slice(0, 7).split("-").map(Number);
+    const passado = Number(dados.ano) < hy || (Number(dados.ano) === hy && Number(dados.mes) < hm);
+    const vazio = passado
+      ? "Nenhuma previsão neste mês. Os vencimentos já passaram."
+      : "Nenhum vencimento previsto neste mês.";
+    return htmlFiltroPeriodo() + tabela(["Vendedor", "Plano", "Vencimento", "Mensalidade", "Previsão"], rows, vazio);
   }
 
   function htmlAberto() {
@@ -144,7 +117,7 @@
     });
     const cabeca = `<input type="checkbox" class="Fin_Chk" id="com_sel_todos" aria-label="Selecionar todos" />`;
     return `
-      <p class="Fin_Meta Fin_FiltroNota">Assinaturas pagas com comissão gerada, ainda sem fechamento.</p>
+      <p class="Fin_Meta Fin_FiltroNota">Todos os meses ainda não faturados.</p>
       ${tabela([cabeca, "Vendedor", "Referência", "Pago em", "Mensalidade", "%", "Comissão"], rows, "Nenhuma comissão em aberto.")}
       <div class="Fin_Fechar" id="com_fechar_bar">
         <label class="Fin_Nf">
@@ -167,7 +140,7 @@
       const badge = pago
         ? `<span class="Fin_Badge Fin_Badge--ok">Pago</span>`
         : `<span class="Fin_Badge Fin_Badge--warn">Aguardando</span>`;
-      return `<tr class="Fin_Lote" data-lote="${Number(f.id)}" tabindex="0" title="Abrir lote">
+      return `<tr class="Fin_Lote" data-lote="${Number(f.id)}" tabindex="0">
         <td>${dataBr(f.criado_em)}</td>
         <td>${dataBr(f.vencimento_em)}</td>
         <td>${brl(f.valor_centavos)}</td>
@@ -177,11 +150,7 @@
     const vazio = Number(dados.ano_faturado)
       ? `Nenhum lote em ${dados.ano_faturado}.`
       : "Nenhum lote nos últimos 12 meses.";
-    return (
-      htmlFiltroAno() +
-      `<p class="Fin_Meta Fin_FiltroNota">Clique no lote para gerenciar. Após confirmar o pagamento com comprovante, o lote fica bloqueado.</p>` +
-      tabela(["Fechado em", "Vencimento", "Valor", "Situação"], rows, vazio)
-    );
+    return htmlFiltroAno() + tabela(["Fechado em", "Vencimento", "Valor", "Situação"], rows, vazio);
   }
 
   function htmlInad() {
@@ -191,15 +160,14 @@
         <td>${esc(i.plano || "—")}</td>
         <td>${dataBr(i.vencimento_em)}</td>
         <td>${brl(i.valor_centavos)}</td>
-        <td><span class="Fin_Meta">${esc(i.status_label || "Em atraso")}</span></td>
       </tr>`;
     });
     return (
-      `<p class="Fin_Meta Fin_FiltroNota">Planos ativos com cobrança vencida e ainda não paga.</p>` +
+      htmlFiltroPeriodo() +
       tabela(
-        ["Vendedor", "Plano", "Vencimento", "Mensalidade", "Situação"],
+        ["Vendedor", "Plano", "Vencimento", "Mensalidade"],
         rows,
-        "Nenhum vendedor inadimplente na rede."
+        "Nenhum vencimento passou sem pagamento neste mês."
       )
     );
   }
@@ -208,7 +176,7 @@
     if (!painel || !dados) return;
     resumo();
     tabs?.querySelectorAll(".Fin_Tab").forEach((b) => b.classList.toggle("is-active", b.dataset.aba === aba));
-    if (aba === "previsao") painel.innerHTML = htmlPlanosAtivos();
+    if (aba === "previsao") painel.innerHTML = htmlPrevisao();
     else if (aba === "faturado") painel.innerHTML = htmlFaturado();
     else if (aba === "inadimplente") painel.innerHTML = htmlInad();
     else painel.innerHTML = htmlAberto();
@@ -304,317 +272,30 @@
     });
   }
 
-  function fecharLoteModal() {
-    if (loteModal) loteModal.hidden = true;
-    loteAtual = null;
-    loteNfFile = null;
-    loteCompFile = null;
-    const nf = document.getElementById("com_lote_nf");
-    const comp = document.getElementById("com_lote_comp");
-    if (nf) nf.value = "";
-    if (comp) comp.value = "";
-  }
-
-  function idsMarcadosLote() {
-    return [...(loteModal?.querySelectorAll(".com_lote_item:checked") || [])].map((cb) => Number(cb.dataset.id));
-  }
-
-  function atualizarResumoLote() {
-    const boxes = [...(loteModal?.querySelectorAll(".com_lote_item") || [])];
-    const on = boxes.filter((cb) => cb.checked);
-    const cents = on.reduce((s, b) => s + Number(b.dataset.valor || 0), 0);
-    const info = document.getElementById("com_lote_sel_info");
-    const valor = document.getElementById("com_lote_valor");
-    if (info) {
-      info.textContent = on.length
-        ? `${on.length} selecionada${on.length > 1 ? "s" : ""} · ${brl(cents)}`
-        : "Nenhuma selecionada";
-    }
-    if (valor && loteAtual?.editavel) valor.textContent = brl(cents || loteAtual.valor_centavos);
-    boxes.forEach((cb) => cb.closest("tr")?.classList.toggle("is-off", !cb.checked));
-  }
-
-  function linhaItemLote(i, editavel, marcado) {
-    const via = i.via ? ` <span class="Fin_Meta">via ${esc(i.via)}</span>` : "";
-    const check = editavel
-      ? `<input type="checkbox" class="com_lote_item" data-id="${Number(i.id)}" data-valor="${Number(i.valor_comissao_centavos || 0)}" ${marcado ? "checked" : ""} />`
-      : "";
-    const cls = i.no_lote === false || (!marcado && editavel) ? "is-disp" : "";
-    return `<tr class="${cls}">
-      <td>${check}</td>
-      <td>${esc(i.vendedor)}${via}</td>
-      <td>${dataBr(i.pago_em)}</td>
-      <td>${brl(i.valor_pago_centavos)}</td>
-      <td>${brl(i.valor_comissao_centavos)}</td>
-    </tr>`;
-  }
-
-  function pintarItensLote(j) {
-    const editavel = !!j.editavel && j.status !== "pago";
-    const noLote = j.itens || [];
-    const disp = j.disponiveis || [];
-    let html = "";
-    if (noLote.length) {
-      html += `<div class="Fin_LoteGrupo">No lote</div>
-        <table class="Fin_LoteTabela"><thead><tr>
-          <th style="width:36px"></th><th>Vendedor</th><th>Pago em</th><th>Mensalidade</th><th>Comissão</th>
-        </tr></thead><tbody>
-        ${noLote.map((i) => linhaItemLote({ ...i, no_lote: true }, editavel, true)).join("")}
-        </tbody></table>`;
-    }
-    if (editavel && disp.length) {
-      html += `<div class="Fin_LoteGrupo">Em aberto — incluir no lote</div>
-        <table class="Fin_LoteTabela"><thead><tr>
-          <th style="width:36px"></th><th>Vendedor</th><th>Pago em</th><th>Mensalidade</th><th>Comissão</th>
-        </tr></thead><tbody>
-        ${disp.map((i) => linhaItemLote({ ...i, no_lote: false }, true, false)).join("")}
-        </tbody></table>`;
-    }
-    if (!html) html = `<p class="Fin_Empty">Este lote não tem itens.</p>`;
-    const box = document.getElementById("com_lote_itens");
-    if (box) box.innerHTML = html;
-    atualizarResumoLote();
-  }
-
-  function pintarDocsLote(j) {
-    const id = Number(j.id);
-    const editavel = !!j.editavel && j.status !== "pago";
-    const pago = j.status === "pago";
-    const nfAtual = document.getElementById("com_lote_nf_atual");
-    const compAtual = document.getElementById("com_lote_comp_atual");
-    const nfDrop = document.getElementById("com_lote_nf_drop");
-    const compDrop = document.getElementById("com_lote_comp_drop");
-    const nfHint = document.getElementById("com_lote_nf_hint");
-    const compHint = document.getElementById("com_lote_comp_hint");
-
-    if (nfAtual) {
-      nfAtual.innerHTML = j.nf_nome
-        ? `<a href="/api/comissoes/fechamento/${id}/nf" target="_blank" rel="noopener">${esc(j.nf_nome)}</a>`
-        : `<span class="Fin_Meta">Nenhuma nota anexada</span>`;
-    }
-    if (compAtual) {
-      if (pago && (j.tem_comprovante || j.comprovante_nome)) {
-        compAtual.innerHTML = `<a href="/api/comissoes/fechamento/${id}/comprovante" target="_blank" rel="noopener">${esc(j.comprovante_nome || "comprovante")}</a>`;
-      } else if (loteCompFile) {
-        compAtual.innerHTML = `<span>${esc(loteCompFile.name)}</span>`;
-      } else {
-        compAtual.innerHTML = `<span class="Fin_Meta">Ainda sem comprovante</span>`;
-      }
-    }
-    if (nfDrop) {
-      nfDrop.hidden = !editavel;
-      nfDrop.classList.toggle("has-file", !!loteNfFile);
-      const strong = nfDrop.querySelector("strong");
-      if (strong) strong.textContent = loteNfFile ? loteNfFile.name : "Trocar nota (PDF)";
-    }
-    if (compDrop) {
-      compDrop.hidden = !editavel;
-      compDrop.classList.toggle("has-file", !!loteCompFile);
-      const strong = compDrop.querySelector("strong");
-      if (strong) strong.textContent = loteCompFile ? loteCompFile.name : "Anexar comprovante";
-    }
-    if (nfHint) {
-      nfHint.textContent = editavel
-        ? "Pode trocar o PDF antes de confirmar o pagamento."
-        : "Nota fiscal do fechamento.";
-    }
-    if (compHint) {
-      compHint.textContent = editavel
-        ? "Anexe o comprovante e use Confirmar pagamento."
-        : pago
-          ? `Pago em ${dataBr(j.pago_em)}.`
-          : "Comprovante do depósito.";
-    }
-  }
-
-  function pintarCabecalhoLote(j) {
-    const pago = j.status === "pago";
-    const sub = document.getElementById("com_lote_sub");
-    const valor = document.getElementById("com_lote_valor");
-    const badge = document.getElementById("com_lote_badge");
-    if (sub) {
-      sub.textContent = `Fechado em ${dataBr(j.criado_em)} · vence ${dataBr(j.vencimento_em)}${pago && j.pago_em ? ` · pago em ${dataBr(j.pago_em)}` : ""}`;
-    }
-    if (valor) valor.textContent = brl(j.valor_centavos);
-    if (badge) {
-      badge.textContent = pago ? "Pago" : "Aguardando";
-      badge.className = `Fin_Badge ${pago ? "Fin_Badge--ok" : "Fin_Badge--warn"}`;
-    }
-    const editavel = !!j.editavel && !pago;
-    ["com_lote_salvar", "com_lote_pagar", "com_lote_cancelar"].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.hidden = !editavel;
-    });
-  }
-
   async function abrirLote(id) {
+    Swal.fire({ title: "Carregando…", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     const r = await fetch(`/api/comissoes/fechamento/${id}`, { credentials: "same-origin" });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.success) throw new Error(j.message || "Falha ao abrir o lote.");
-    loteAtual = j;
-    loteNfFile = null;
-    loteCompFile = null;
-    const nf = document.getElementById("com_lote_nf");
-    const comp = document.getElementById("com_lote_comp");
-    if (nf) nf.value = "";
-    if (comp) comp.value = "";
-    pintarCabecalhoLote(j);
-    pintarItensLote(j);
-    pintarDocsLote(j);
-    if (loteModal) loteModal.hidden = false;
-  }
-
-  async function salvarLote() {
-    if (!loteAtual?.editavel) return;
-    const ids = idsMarcadosLote();
-    if (!ids.length) {
-      await Swal.fire("Atenção", "Selecione ao menos uma comissão no lote.", "warning");
-      return;
-    }
-    const fd = new FormData();
-    fd.append("ids", JSON.stringify(ids));
-    if (loteNfFile) fd.append("nf", loteNfFile);
-    const btn = document.getElementById("com_lote_salvar");
-    if (btn) btn.disabled = true;
-    try {
-      const r = await fetch(`/api/comissoes/fechamento/${loteAtual.id}/alterar`, {
-        method: "POST",
-        credentials: "same-origin",
-        body: fd,
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.success) throw new Error(j.message || "Falha ao salvar.");
-      await carregar();
-      await abrirLote(loteAtual.id);
-      await Swal.fire({ icon: "success", title: "Lote atualizado", confirmButtonColor: "#021F81" });
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  async function confirmarPagamentoLote() {
-    if (!loteAtual?.editavel) return;
-    if (!loteCompFile) {
-      await Swal.fire("Atenção", "Anexe o comprovante de pagamento (PDF, JPG ou PNG).", "warning");
-      return;
-    }
-    const ids = idsMarcadosLote();
-    if (!ids.length) {
-      await Swal.fire("Atenção", "Selecione ao menos uma comissão no lote.", "warning");
-      return;
-    }
-    const conf = await Swal.fire({
-      icon: "question",
-      title: "Confirmar pagamento?",
-      text: "O lote será marcado como Pago e não poderá mais ser alterado.",
-      showCancelButton: true,
-      confirmButtonText: "Confirmar",
-      cancelButtonText: "Voltar",
-      confirmButtonColor: "#021F81",
-    });
-    if (!conf.isConfirmed) return;
-
-    const btn = document.getElementById("com_lote_pagar");
-    if (btn) btn.disabled = true;
-    try {
-      // Salva itens/NF pendentes antes da baixa
-      const fdAlt = new FormData();
-      fdAlt.append("ids", JSON.stringify(ids));
-      if (loteNfFile) fdAlt.append("nf", loteNfFile);
-      const rAlt = await fetch(`/api/comissoes/fechamento/${loteAtual.id}/alterar`, {
-        method: "POST",
-        credentials: "same-origin",
-        body: fdAlt,
-      });
-      const jAlt = await rAlt.json().catch(() => ({}));
-      if (!rAlt.ok || !jAlt.success) throw new Error(jAlt.message || "Falha ao salvar o lote.");
-
-      const fd = new FormData();
-      fd.append("comprovante", loteCompFile);
-      const r = await fetch(`/api/comissoes/fechamento/${loteAtual.id}/comprovante`, {
-        method: "POST",
-        credentials: "same-origin",
-        body: fd,
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.success) throw new Error(j.message || "Falha ao confirmar pagamento.");
-      fecharLoteModal();
-      await carregar();
-      await Swal.fire({
-        icon: "success",
-        title: "Pagamento confirmado",
-        text: j.message || "",
-        confirmButtonColor: "#021F81",
-      });
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  async function cancelarLote() {
-    if (!loteAtual?.editavel) return;
-    const conf = await Swal.fire({
-      icon: "warning",
-      title: "Cancelar esta fatura?",
-      text: "As comissões voltam para Em aberto e o lote deixa de valer.",
-      showCancelButton: true,
-      confirmButtonText: "Cancelar fatura",
-      cancelButtonText: "Manter",
-      confirmButtonColor: "#b42318",
-    });
-    if (!conf.isConfirmed) return;
-    const r = await fetch(`/api/comissoes/fechamento/${loteAtual.id}/cancelar`, {
-      method: "POST",
-      credentials: "same-origin",
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.success) throw new Error(j.message || "Falha ao cancelar.");
-    fecharLoteModal();
-    aba = "aberto";
-    await carregar();
+    const linhas = (j.itens || [])
+      .map((i) => {
+        const via = i.via ? ` <span class="Fin_Meta">via ${esc(i.via)}</span>` : "";
+        return `<tr><td>${esc(i.vendedor)}${via}</td><td>${dataBr(i.pago_em)}</td><td>${brl(i.valor_pago_centavos)}</td><td>${brl(i.valor_comissao_centavos)}</td></tr>`;
+      })
+      .join("");
+    const corpo = linhas
+      ? `<div class="Fin_TableWrap"><table class="Fin_Table"><thead><tr><th>Vendedor</th><th>Pago em</th><th>Mensalidade</th><th>Comissão</th></tr></thead><tbody>${linhas}</tbody></table></div>`
+      : `<p class="Fin_Empty">Este lote não tem itens.</p>`;
+    const nota = j.nf_nome
+      ? `<p class="Fin_ContaSub"><a href="/api/comissoes/fechamento/${id}/nf" target="_blank" rel="noopener">${esc(j.nf_nome)}</a></p>`
+      : `<p class="Fin_ContaSub">Sem nota anexada.</p>`;
+    const situacao = j.status === "pago" ? "Pago" : "Aguardando";
     await Swal.fire({
-      icon: "success",
-      title: "Fatura cancelada",
-      text: j.message || "",
+      title: brl(j.valor_centavos),
+      html: `<p class="Fin_ContaSub">Fechado em ${dataBr(j.criado_em)} · vence ${dataBr(j.vencimento_em)} · ${situacao}</p>${nota}${corpo}`,
+      confirmButtonText: "Fechar",
       confirmButtonColor: "#021F81",
-    });
-  }
-
-  function bindDrop(dropId, inputId, kind) {
-    const drop = document.getElementById(dropId);
-    const input = document.getElementById(inputId);
-    if (!drop || !input) return;
-    const apply = (file) => {
-      if (!file) return;
-      if (kind === "nf") {
-        if (!/\.pdf$/i.test(file.name || "")) {
-          Swal.fire("Atenção", "A nota fiscal deve ser PDF.", "warning");
-          return;
-        }
-        loteNfFile = file;
-      } else {
-        if (!/\.(pdf|jpe?g|png)$/i.test(file.name || "")) {
-          Swal.fire("Atenção", "Comprovante deve ser PDF, JPG ou PNG.", "warning");
-          return;
-        }
-        loteCompFile = file;
-      }
-      if (loteAtual) pintarDocsLote(loteAtual);
-    };
-    drop.addEventListener("click", (ev) => {
-      if (ev.target === input) return;
-      input.click();
-    });
-    input.addEventListener("change", () => apply(input.files?.[0]));
-    drop.addEventListener("dragover", (ev) => {
-      ev.preventDefault();
-      drop.classList.add("is-drag");
-    });
-    drop.addEventListener("dragleave", () => drop.classList.remove("is-drag"));
-    drop.addEventListener("drop", (ev) => {
-      ev.preventDefault();
-      drop.classList.remove("is-drag");
-      apply(ev.dataTransfer?.files?.[0]);
+      width: 640,
     });
   }
 
@@ -702,15 +383,15 @@
   painel?.addEventListener("click", (ev) => {
     const prev = ev.target.closest("[data-prev]");
     if (prev) {
-      abrirDetalhe(planosAtivos()[Number(prev.dataset.prev)]);
+      abrirDetalhe((dados?.previsoes || [])[Number(prev.dataset.prev)]);
       return;
     }
     const link = ev.target.closest(".Fin_ComLink");
-    if (link && link.dataset.idx != null) {
+    if (link) {
       abrirDetalhe((dados?.abertos || [])[Number(link.dataset.idx)]);
       return;
     }
-    const lote = ev.target.closest("tr.Fin_Lote[data-lote]");
+    const lote = ev.target.closest("[data-lote]");
     if (lote) {
       abrirLote(Number(lote.dataset.lote)).catch((e) => Swal.fire("Erro", e.message, "error"));
       return;
@@ -742,29 +423,6 @@
     if (!lote) return;
     abrirLote(Number(lote.dataset.lote)).catch((e) => Swal.fire("Erro", e.message, "error"));
   });
-
-  loteModal?.addEventListener("change", (ev) => {
-    if (ev.target.classList.contains("com_lote_item")) atualizarResumoLote();
-  });
-  loteModal?.addEventListener("click", (ev) => {
-    if (ev.target === loteModal) fecharLoteModal();
-  });
-  document.getElementById("com_lote_fechar")?.addEventListener("click", fecharLoteModal);
-  document.getElementById("com_lote_fechar_x")?.addEventListener("click", fecharLoteModal);
-  document.getElementById("com_lote_salvar")?.addEventListener("click", () => {
-    salvarLote().catch((e) => Swal.fire("Erro", e.message, "error"));
-  });
-  document.getElementById("com_lote_pagar")?.addEventListener("click", () => {
-    confirmarPagamentoLote().catch((e) => Swal.fire("Erro", e.message, "error"));
-  });
-  document.getElementById("com_lote_cancelar")?.addEventListener("click", () => {
-    cancelarLote().catch((e) => Swal.fire("Erro", e.message, "error"));
-  });
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && loteModal && !loteModal.hidden) fecharLoteModal();
-  });
-  bindDrop("com_lote_nf_drop", "com_lote_nf", "nf");
-  bindDrop("com_lote_comp_drop", "com_lote_comp", "comp");
 
   carregar().catch((e) => Swal.fire("Erro", e.message, "error"));
 })();

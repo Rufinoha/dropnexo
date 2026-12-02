@@ -1,5 +1,5 @@
 /**
- * DropNexo Pay — checkout único (cartão de crédito e boleto) + tokenizador Efi.
+ * DropNexo Pay — checkout único (cartão / boleto / PIX em breve) + tokenizador Efi.
  *
  * EfiPay.CreditCard é Proxy: nunca retornar CreditCard de Promise/async.
  *
@@ -158,12 +158,12 @@
       '<p class="DnPay_CupomMsg" id="dnpay_cupom_msg"></p>' +
       "</div>" +
       '<div class="DnPay_Tabs" role="tablist">' +
-      '<button type="button" class="DnPay_Tab is-active" data-tab="cartao" role="tab">Crédito</button>' +
+      '<button type="button" class="DnPay_Tab is-active" data-tab="cartao" role="tab">Cartão</button>' +
       '<button type="button" class="DnPay_Tab" data-tab="boleto" role="tab">Boleto</button>' +
+      '<button type="button" class="DnPay_Tab is-soon" data-tab="pix" role="tab">PIX<small>em breve</small></button>' +
       "</div>" +
       '<section class="DnPay_Pane is-active" data-pane="cartao">' +
       '<p class="DnPay_PaneTitle">Cartão de crédito</p>' +
-      '<p class="DnPay_Aviso">Aceitamos somente cartão de crédito. A liberação do plano é imediata quando a operadora aprova. Cartão de débito não é cobrado. Se o seu cartão for só de débito, use boleto.</p>' +
       '<p class="DnPay_PaneDesc">Tokenização na Efí — os dados do cartão não passam pelo DropNexo.</p>' +
       '<div class="EfiCard">' +
       '<div class="EfiCard_Visual" aria-hidden="true">' +
@@ -193,14 +193,20 @@
       "</div></div></section>" +
       '<section class="DnPay_Pane" data-pane="boleto">' +
       '<p class="DnPay_PaneTitle">Boleto bancário</p>' +
-      '<p class="DnPay_PaneDesc">Geramos o boleto agora. O plano só é liberado quando o pagamento for confirmado.</p>' +
+      '<p class="DnPay_PaneDesc">Geramos a cobrança agora. Você recebe o boleto para pagar no banco ou app.</p>' +
       '<div class="DnPay_Boleto">' +
       '<div class="DnPay_Barcode" aria-hidden="true"></div>' +
       "<ul>" +
-      "<li>A confirmação do boleto pode levar até 3 dias, conforme o banco em que ele foi pago.</li>" +
-      "<li>Se o boleto seguir em aberto por 30 dias depois do vencimento, o plano volta ao gratuito e a recorrência é cancelada.</li>" +
+      "<li>O plano é liberado assim que o boleto é gerado.</li>" +
+      "<li>Sem pagamento em até 7 dias úteis, a conta volta ao Explorar.</li>" +
       "<li>Acompanhe status e 2ª via em Financeiro.</li>" +
       "</ul></div></section>" +
+      '<section class="DnPay_Pane" data-pane="pix">' +
+      '<div class="DnPay_Soon">' +
+      '<div class="DnPay_SoonMark">PIX</div>' +
+      "<h4>Quase lá</h4>" +
+      "<p>PIX estará disponível em breve neste mesmo checkout.<br>Por agora, use cartão ou boleto.</p>" +
+      "</div></section>" +
       '<section class="DnPay_Pane" data-pane="cortesia">' +
       '<div class="DnPay_Cortesia">' +
       '<div class="DnPay_CortesiaMark" aria-hidden="true">0</div>' +
@@ -210,7 +216,7 @@
       "</div>" +
       '<p class="DnPay_Error" id="dnpay_error" aria-live="polite"></p>' +
       '<div class="DnPay_Actions">' +
-      '<button type="button" class="DnPay_Btn DnPay_Btn--primary" id="dnpay_submit">Pagar com crédito</button>' +
+      '<button type="button" class="DnPay_Btn DnPay_Btn--primary" id="dnpay_submit">Pagar com cartão</button>' +
       '<button type="button" class="DnPay_Btn DnPay_Btn--ghost" data-dnpay-close="1">Cancelar</button>' +
       '<p class="DnPay_Secure">Conexão segura · dados sensíveis só na Efí</p>' +
       "</div></main></div></div>"
@@ -314,8 +320,8 @@
     const exp = parseExpiry(root.querySelector("#efi_exp").value);
     const cvv = digits(root.querySelector("#efi_cvv").value);
     const doc = digits(root.querySelector("#efi_doc").value);
-    const selParc = root.querySelector("#efi_installments");
-    const installments = parseInt((selParc && selParc.value) || "1", 10) || 1;
+    const installments =
+      parseInt(root.querySelector("#efi_installments").value || "1", 10) || 1;
 
     if (!opts.payeeCode) {
       return Promise.reject(
@@ -425,13 +431,13 @@
         const submitBtn = root.querySelector("#dnpay_submit");
         const cupomMsg = root.querySelector("#dnpay_cupom_msg");
         const labels = {
-          cartao: "Pagar com crédito",
+          cartao: "Pagar com cartão",
           boleto: "Gerar boleto",
           pix: "PIX em breve",
         };
 
         function syncCortesiaUI() {
-          const isCortesia = state.valorFinal <= 0 && !opts.somenteCartao;
+          const isCortesia = state.valorFinal <= 0;
           root.classList.toggle("is-cortesia", isCortesia);
           if (isCortesia) {
             labels.cartao = "Aceitar cortesia";
@@ -447,7 +453,7 @@
             });
             return;
           }
-          labels.cartao = "Pagar com crédito";
+          labels.cartao = "Pagar com cartão";
           labels.boleto = "Gerar boleto";
           labels.pix = "PIX em breve";
           root.querySelectorAll(".DnPay_Pane").forEach(function (pane) {
@@ -612,23 +618,6 @@
         });
 
         atualizarPreco();
-        if (opts.somenteCartao) {
-          root.querySelector(".DnPay_Periodo")?.remove();
-          root.querySelector(".DnPay_Cupom")?.remove();
-          root.querySelector('.DnPay_Tab[data-tab="boleto"]')?.remove();
-          root.querySelector('[data-pane="boleto"]')?.remove();
-          const nota = root.querySelector("#dnpay_aside_note");
-          if (nota) nota.textContent = opts.nota || "Informe o cartão de crédito.";
-          if (opts.sufixo != null) {
-            const suf = root.querySelector("#dnpay_valor_sufixo");
-            if (suf) suf.textContent = opts.sufixo;
-          }
-          labels.cartao = opts.rotuloBotao || "Confirmar cartão";
-          submitBtn.textContent = labels.cartao;
-        }
-        if (opts.semParcelas) {
-          root.querySelector("#efi_installments")?.closest("label")?.remove();
-        }
 
         return new Promise(function (resolve) {
           let settled = false;
@@ -668,7 +657,7 @@
           submitBtn.addEventListener("click", function () {
             errEl.textContent = "";
             // Cortesia 100%: ativa sem meio de pagamento
-            if (state.valorFinal <= 0 && !opts.somenteCartao) {
+            if (state.valorFinal <= 0) {
               finish(payloadBase({ forma: "boleto" }));
               return;
             }

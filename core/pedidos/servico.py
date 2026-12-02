@@ -89,27 +89,6 @@ def status_comprador_pedido(ped: dict) -> str:
     return (ped.get("status_comprador") or STATUS_COMPRADOR_PENDENTE).strip()
 
 
-def pedido_pago_pelo_vendedor(ped: dict | str | None) -> bool:
-    """
-    Vendedor já pagou o fornecedor: comprovante anexado (aguardando_confirmacao),
-    confirmação via API/integração (pago) ou já expedido/entregue.
-    """
-    st = status_vendedor_pedido(ped) if isinstance(ped, dict) else (ped or "").strip()
-    return st in (
-        STATUS_PAGO,
-        STATUS_AGUARDANDO_CONFIRMACAO,
-        STATUS_EM_EXPEDICAO,
-        STATUS_ENTREGUE,
-    )
-
-
-MSG_ETIQUETA_SEM_PAGAMENTO = (
-    "O vendedor ainda não pagou este pedido. "
-    "A etiqueta só é liberada depois do pagamento "
-    "(comprovante anexado ou confirmação da integração)."
-)
-
-
 def _frete_editavel_status(st: str) -> bool:
     return st in (STATUS_RASCUNHO, STATUS_IMPORTADO, STATUS_AGUARDANDO)
 
@@ -154,12 +133,6 @@ def _pad_sequencia_pedido(seq: int) -> str:
 def format_numero_pedido(id_tenant: int, seq: int) -> str:
     """Ex.: tenant 2, 5º pedido → 002-00005."""
     return f"{_pad_tenant_numero(id_tenant)}-{_pad_sequencia_pedido(seq)}"
-
-
-def _numero_grupo_temporario(id_vendedor: int) -> str:
-    """Placeholder de tbl_pedido_grupo.numero (VARCHAR 30) até o número real do pedido."""
-    suf = str(time.time_ns())[-12:]
-    return f"t{int(id_vendedor)}-{suf}"[:30]
 
 
 def _gerar_numero(cur, prefixo: str, id_tenant: int, tabela: str, col_tenant: str) -> str:
@@ -1156,7 +1129,7 @@ def salvar_rascunho(
             INSERT INTO tbl_pedido_grupo (id_tenant_vendedor, numero)
             VALUES (%s, %s) RETURNING id
             """,
-            (id_vendedor, _numero_grupo_temporario(id_vendedor)),
+            (id_vendedor, f"__novo_{id_vendedor}_{time.time_ns()}"),
         )
         id_grupo = int(cur.fetchone()[0])
 
@@ -2418,25 +2391,6 @@ def importar_pedido_ml(
     numero_ml = dados.get("numero_ml") or id_ml_pedido
     ids_criados: list[int] = []
 
-    # Defesa: limites reais de tbl_pedido (evita StringDataRightTruncation no INSERT).
-    def _cut(v, n: int) -> str | None:
-        if v is None:
-            return None
-        s = str(v).strip()
-        return s[:n] if s else None
-
-    cliente_nome = _cut(cliente.get("nome") or "Cliente Mercado Livre", 200) or "Cliente Mercado Livre"
-    cliente_email = _cut(cliente.get("email"), 200)
-    cliente_telefone = _cut(cliente.get("telefone"), 40)
-    cliente_documento = _cut(cliente.get("documento"), 20)
-    entrega_cep = _cut(entrega.get("cep"), 10)
-    entrega_logradouro = _cut(entrega.get("logradouro"), 200)
-    entrega_numero = _cut(entrega.get("numero"), 20)
-    entrega_complemento = _cut(entrega.get("complemento"), 100)
-    entrega_bairro = _cut(entrega.get("bairro"), 100)
-    entrega_cidade = _cut(entrega.get("cidade"), 100)
-    entrega_uf = _cut(entrega.get("uf"), 2)
-
     for id_forn, itens in por_fornecedor.items():
         existente = _pedido_ja_importado_ml(cur, id_vendedor, id_ml_pedido, id_forn)
         if existente:
@@ -2487,17 +2441,17 @@ def importar_pedido_ml(
                     id_forn,
                     STATUS_IMPORTADO,
                     STATUS_COMPRADOR_PAGO,
-                    cliente_nome,
-                    cliente_email,
-                    cliente_telefone,
-                    cliente_documento,
-                    entrega_cep,
-                    entrega_logradouro,
-                    entrega_numero,
-                    entrega_complemento,
-                    entrega_bairro,
-                    entrega_cidade,
-                    entrega_uf,
+                    cliente.get("nome") or "Cliente Mercado Livre",
+                    cliente.get("email"),
+                    cliente.get("telefone"),
+                    cliente.get("documento"),
+                    entrega.get("cep"),
+                    entrega.get("logradouro"),
+                    entrega.get("numero"),
+                    entrega.get("complemento"),
+                    entrega.get("bairro"),
+                    entrega.get("cidade"),
+                    entrega.get("uf"),
                     subtotal,
                     taxa,
                     _float(dados.get("valor_frete")),
@@ -2532,17 +2486,17 @@ def importar_pedido_ml(
                     id_vendedor,
                     id_forn,
                     STATUS_AGUARDANDO,
-                    cliente_nome,
-                    cliente_email,
-                    cliente_telefone,
-                    cliente_documento,
-                    entrega_cep,
-                    entrega_logradouro,
-                    entrega_numero,
-                    entrega_complemento,
-                    entrega_bairro,
-                    entrega_cidade,
-                    entrega_uf,
+                    cliente.get("nome") or "Cliente Mercado Livre",
+                    cliente.get("email"),
+                    cliente.get("telefone"),
+                    cliente.get("documento"),
+                    entrega.get("cep"),
+                    entrega.get("logradouro"),
+                    entrega.get("numero"),
+                    entrega.get("complemento"),
+                    entrega.get("bairro"),
+                    entrega.get("cidade"),
+                    entrega.get("uf"),
                     subtotal,
                     taxa,
                     _float(dados.get("valor_frete")),
@@ -3129,31 +3083,21 @@ def marcar_em_expedicao(
     transportadora: str | None = None,
     id_usuario: int | None = None,
     _notificar: bool = True,
-    exigir_fiscal: bool = True,
 ) -> None:
     ped = obter_pedido(cur, id_pedido, id_fornecedor=id_fornecedor)
     if not ped:
         raise ValueError("Pedido não encontrado.")
     st = status_vendedor_pedido(ped)
-    # Reimpressão / abrir etiqueta de novo: já expedido ou entregue — não falha.
-    if st in (STATUS_EM_EXPEDICAO, STATUS_ENTREGUE):
-        return
     # Só depois que o vendedor pagou (ou legado já em pago). A expedição confirma.
     if st not in (STATUS_PAGO, STATUS_AGUARDANDO_CONFIRMACAO):
         raise ValueError("O vendedor ainda não pagou este pedido.")
 
-    if exigir_fiscal:
-        docs = pedido_docs_frete_ok(cur, id_pedido)
-        if not docs.get("ok"):
-            raise ValueError(
-                docs.get("message")
-                or "Anexe a etiqueta de frete e a NF ou declaração de conteúdo antes de expedir."
-            )
-    else:
-        anexos = listar_anexos_pedido(cur, int(id_pedido))
-        tipos = {(a.get("tipo") or "").strip().lower() for a in anexos}
-        if "etiqueta" not in tipos:
-            raise ValueError("Anexe a etiqueta de frete antes de expedir.")
+    docs = pedido_docs_frete_ok(cur, id_pedido)
+    if not docs.get("ok"):
+        raise ValueError(
+            docs.get("message")
+            or "Anexe a etiqueta de frete e a NF ou declaração de conteúdo antes de expedir."
+        )
 
     # Estoque já baixou quando o vendedor pagou — não baixa de novo.
 

@@ -303,8 +303,8 @@ def _montar_avisos(cur, id_tenant: int) -> list[dict]:
                 "descricao": (
                     f"Fatura {fat.get('referencia') or ''} está {estado} "
                     f"({fat.get('valor_formatado')}). "
-                    f"Sem pagamento em até {DIAS_GRACA_INADIMPLENCIA} dias depois do vencimento, "
-                    "o plano volta ao gratuito e a recorrência é cancelada."
+                    f"Sem pagamento do boleto em até {DIAS_GRACA_INADIMPLENCIA} dias úteis, "
+                    "o plano pode voltar ao gratuito."
                 ),
                 "link": "/financeiro",
                 "emissao": fat.get("vencimento_em") or fat.get("criado_em"),
@@ -1134,9 +1134,9 @@ def carregar_menu_sidebar() -> list[dict]:
                     "pai": pai,
                 }
             )
-        return _aplicar_gating_nota_fiscal(_dashboard_primeiro_na_lista(itens), mod_ativo)
+        return _dashboard_primeiro_na_lista(itens)
     except Exception:
-        return _aplicar_gating_nota_fiscal(_menu_sidebar_fallback(mod_ativo), mod_ativo)
+        return _menu_sidebar_fallback(mod_ativo)
     finally:
         try:
             if cur:
@@ -1150,90 +1150,6 @@ def carregar_menu_sidebar() -> list[dict]:
             pass
 
 
-def _item_nota_fiscal_menu(mod_ativo: str) -> dict:
-    """Menu pai Nota Fiscal (hub Financeiro): NFSe, NFe e Parâmetros."""
-    from sistema.plataforma.sessao import MODULO_FORNECEDOR
-
-    if mod_ativo == MODULO_FORNECEDOR:
-        return {
-            "nome": "Nota Fiscal",
-            "url": "#",
-            "icone_svg": _ICONES_SVG["file"],
-            "nav_codigo": "fn_notas",
-            "filhos": [
-                {
-                    "nome": "NFSe",
-                    "url": url_for("nfse.notas"),
-                    "nav_codigo": "fn_notas_nfse",
-                },
-                {
-                    "nome": "NFe",
-                    "url": url_for("fn_notas.notas_nfe_em_breve"),
-                    "nav_codigo": "fn_notas_nfe",
-                    "badge": "em breve",
-                },
-                {
-                    "nome": "Parâmetros",
-                    "url": url_for("nfse.parametros"),
-                    "nav_codigo": "fn_notas_param",
-                },
-            ],
-        }
-    return {
-        "nome": "Nota Fiscal",
-        "url": "#",
-        "icone_svg": _ICONES_SVG["file"],
-        "nav_codigo": "vd_notas",
-        "filhos": [
-            {
-                "nome": "NFSe",
-                "url": url_for("nfse.notas"),
-                "nav_codigo": "vd_notas_nfse",
-            },
-            {
-                "nome": "NFe",
-                "url": url_for("vd_notas.notas_nfe_em_breve"),
-                "nav_codigo": "vd_notas_nfe",
-                "badge": "em breve",
-            },
-            {
-                "nome": "Parâmetros",
-                "url": url_for("nfse.parametros"),
-                "nav_codigo": "vd_notas_param",
-            },
-        ],
-    }
-
-
-def _menu_hub_financeiro(mod_ativo: str) -> list[dict]:
-    """Sidebar enxuta do hub Financeiro (mais itens virão depois)."""
-    return [_item_nota_fiscal_menu(mod_ativo)]
-
-
-def _aplicar_gating_nota_fiscal(itens: list[dict], mod_ativo: str) -> list[dict]:
-    """Nota Fiscal só no hub Financeiro e só tenants 1 e 2 (fase teste)."""
-    from sistema.fiscal.nfse.acesso import tenant_pode_nota_fiscal
-    from sistema.plataforma.sessao import HUB_FINANCEIRO, garantir_hub_sessao
-
-    navs_nf = {
-        "fn_notas",
-        "vd_notas",
-        "fn_notas_nfe",
-        "fn_notas_nfse",
-        "fn_notas_param",
-        "vd_notas_nfe",
-        "vd_notas_nfse",
-        "vd_notas_param",
-    }
-    filtrados = [i for i in (itens or []) if (i.get("nav_codigo") or "") not in navs_nf]
-    if not tenant_pode_nota_fiscal():
-        return filtrados
-    if garantir_hub_sessao() == HUB_FINANCEIRO:
-        return _menu_hub_financeiro(mod_ativo)
-    # Hub Painel: menu operacional sem Nota Fiscal (evita poluição).
-    return filtrados
-
-
 def _menu_sidebar_fallback(mod_ativo: str = "vendedor") -> list[dict]:
     from sistema.plataforma.sessao import MODULO_ARMAZEM, MODULO_FORNECEDOR, resolver_url_menu
 
@@ -1243,6 +1159,7 @@ def _menu_sidebar_fallback(mod_ativo: str = "vendedor") -> list[dict]:
     if mod_ativo == MODULO_FORNECEDOR:
         return comum + [
             {"nome": "Pedidos", "url": url_for("fn_pedidos.pedidos"), "icone_svg": _ICONES_SVG["shopping-bag"], "nav_codigo": "fn_pedidos"},
+            {"nome": "Nota Fiscal", "url": url_for("fn_notas.notas_pagina"), "icone_svg": _ICONES_SVG["file"], "nav_codigo": "fn_notas"},
             {"nome": "Catálogo", "url": url_for("fn_catalogo.pagina"), "icone_svg": _ICONES_SVG["package"], "nav_codigo": "catalogos"},
         ]
     if mod_ativo == MODULO_ARMAZEM:
@@ -1261,6 +1178,7 @@ def _menu_sidebar_fallback(mod_ativo: str = "vendedor") -> list[dict]:
         {"nome": "Fornecedores", "url": url_for("vd_fornecedores.pagina"), "icone_svg": _ICONES_SVG["users"], "nav_codigo": "fornecedores"},
         {"nome": "Meus produtos", "url": url_for("vd_meus_produtos.pagina"), "icone_svg": _ICONES_SVG["shopping-bag"], "nav_codigo": "produtos"},
         {"nome": "Loja Virtual", "url": url_for("vd_loja_virtual.pagina"), "icone_svg": _ICONES_SVG["store"], "nav_codigo": "vd_loja_virtual"},
+        {"nome": "Nota Fiscal", "url": url_for("vd_notas.notas_pagina"), "icone_svg": _ICONES_SVG["file"], "nav_codigo": "vd_notas"},
     ]
 
 
@@ -1909,17 +1827,15 @@ def _tenant_payload(cur, id_tenant: int) -> dict | None:
         "ativo": None,
         "eh_desenvolvedor": False,
         "acesso_suporte": False,
-        "acesso_tenant": False,
         "perfil_codigo": "",
         "perfil_nome": "",
         "vinculo_ativo": None,
         "ultimo_acesso_em": None,
         "criado_em": None,
     }
-    from sistema.acesso.srotas import expr_acesso_suporte, expr_acesso_tenant
+    from sistema.acesso.srotas import expr_acesso_suporte
 
     expr_acesso = expr_acesso_suporte(cur)
-    expr_tenant = expr_acesso_tenant(cur)
     try:
         cur.execute(
             f"""
@@ -1927,8 +1843,7 @@ def _tenant_payload(cur, id_tenant: int) -> dict | None:
                    COALESCE(u.eh_desenvolvedor, FALSE),
                    LOWER(COALESCE(pf.codigo, '')), COALESCE(pf.nome, ''),
                    ut.ativo, ut.ultimo_acesso_em, u.criado_em,
-                   {expr_acesso},
-                   {expr_tenant}
+                   {expr_acesso}
             FROM tbl_usuario_tenant ut
             JOIN tbl_usuario u ON u.id = ut.id_usuario
             JOIN tbl_perfil pf ON pf.id = ut.id_perfil
@@ -1954,7 +1869,6 @@ def _tenant_payload(cur, id_tenant: int) -> dict | None:
                 "ultimo_acesso_em": row_dono[9].isoformat() if row_dono[9] else None,
                 "criado_em": row_dono[10].isoformat() if row_dono[10] else None,
                 "acesso_suporte": bool(row_dono[11]),
-                "acesso_tenant": bool(row_dono[12]),
             }
     except Exception:
         try:
@@ -1964,8 +1878,7 @@ def _tenant_payload(cur, id_tenant: int) -> dict | None:
                        COALESCE(u.eh_desenvolvedor, FALSE),
                        LOWER(COALESCE(pf.codigo, '')), COALESCE(pf.nome, ''),
                        ut.ativo, ut.ultimo_acesso_em,
-                       {expr_acesso},
-                       {expr_tenant}
+                       {expr_acesso}
                 FROM tbl_usuario_tenant ut
                 JOIN tbl_usuario u ON u.id = ut.id_usuario
                 JOIN tbl_perfil pf ON pf.id = ut.id_perfil
@@ -1991,7 +1904,6 @@ def _tenant_payload(cur, id_tenant: int) -> dict | None:
                     "ultimo_acesso_em": row_dono[9].isoformat() if row_dono[9] else None,
                     "criado_em": None,
                     "acesso_suporte": bool(row_dono[10]),
-                    "acesso_tenant": bool(row_dono[11]),
                 }
         except Exception:
             pass
@@ -2374,21 +2286,25 @@ def manutencao_tenant_bling_reconectar(id_tenant: int):
         conn.close()
 
 
-def _manutencao_toggle_acesso_dono(id_tenant: int, *, coluna: str, rotulo: str):
+@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/<int:id_tenant>/acesso-suporte")
+@login_obrigatorio()
+def manutencao_tenant_acesso_suporte(id_tenant: int):
     if (r := _exigir_dev()) is not None:
         return r
     dados = request.get_json(silent=True) or {}
     if "ativo" not in dados:
         return jsonify(success=False, message="Informe se o acesso fica ligado."), 400
     ativo = bool(dados.get("ativo"))
-    if coluna not in ("acesso_suporte", "acesso_tenant"):
-        return jsonify(success=False, message="Tipo de acesso inválido."), 400
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        from sistema.acesso.srotas import garantir_colunas_acesso_usuario
+        from sistema.acesso.srotas import expr_acesso_suporte
 
-        garantir_colunas_acesso_usuario(cur)
+        if expr_acesso_suporte(cur) == "FALSE":
+            return jsonify(
+                success=False,
+                message="Falta criar a coluna acesso_suporte em tbl_usuario. Rode o SQL antes de usar este botão.",
+            ), 400
         tenant = _tenant_payload(cur, id_tenant)
         if not tenant:
             return jsonify(success=False, message="Tenant não encontrado."), 404
@@ -2402,37 +2318,21 @@ def _manutencao_toggle_acesso_dono(id_tenant: int, *, coluna: str, rotulo: str):
                 message="Este usuário já é desenvolvedor e já entra em qualquer conta.",
             ), 400
         cur.execute(
-            f"UPDATE tbl_usuario SET {coluna} = %s WHERE id = %s",
+            "UPDATE tbl_usuario SET acesso_suporte = %s WHERE id = %s",
             (ativo, uid),
         )
         conn.commit()
         tenant = _tenant_payload(cur, id_tenant)
         if ativo:
-            message = f"{rotulo} ativado. A pessoa precisa sair e entrar de novo."
+            message = "Acesso de suporte ativado. A pessoa precisa sair e entrar de novo."
         else:
-            message = f"{rotulo} desativado. Vale no próximo login."
+            message = "Acesso de suporte desativado. Vale no próximo login."
         return jsonify(success=True, message=message, tenant=tenant)
     except Exception as e:
         conn.rollback()
         return jsonify(success=False, message=str(e)), 500
     finally:
         conn.close()
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/<int:id_tenant>/acesso-suporte")
-@login_obrigatorio()
-def manutencao_tenant_acesso_suporte(id_tenant: int):
-    return _manutencao_toggle_acesso_dono(
-        id_tenant, coluna="acesso_suporte", rotulo="Acesso de suporte"
-    )
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/<int:id_tenant>/acesso-tenant")
-@login_obrigatorio()
-def manutencao_tenant_acesso_tenant(id_tenant: int):
-    return _manutencao_toggle_acesso_dono(
-        id_tenant, coluna="acesso_tenant", rotulo="Acesso ao tenant"
-    )
 
 
 @config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/<int:id_tenant>/reenviar-convite")
@@ -2631,14 +2531,7 @@ def manutencao_tenant_desativar():
         if not row[1]:
             return jsonify(success=True, message="Tenant já estava inativo.")
         cur.execute(
-            "ALTER TABLE tbl_tenant ADD COLUMN IF NOT EXISTS inativado_em TIMESTAMP NULL"
-        )
-        cur.execute(
-            """
-            UPDATE tbl_tenant
-            SET ativo = FALSE, inativado_em = NOW()
-            WHERE id = %s
-            """,
+            "UPDATE tbl_tenant SET ativo = FALSE WHERE id = %s",
             (id_tenant,),
         )
         conn.commit()
@@ -3661,28 +3554,6 @@ def assinaturas_faturamento_dados():
         conn.close()
 
 
-@config_bp.post(f"{ASSINATURAS_PREFIX}/sincronizar-efi")
-@login_obrigatorio()
-def assinaturas_sincronizar_efi():
-    """Reconsulta charges abertas na Efí e espelha paid_at → pago_em."""
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import sincronizar_cobrancas_efi_abertas
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        out = sincronizar_cobrancas_efi_abertas(cur, limite=100)
-        conn.commit()
-        return jsonify(success=True, **out)
-    except Exception as e:
-        conn.rollback()
-        _log.exception("sincronizar cobrancas efi")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
 @config_bp.post(f"{ASSINATURAS_PREFIX}/cancelar-fatura")
 @login_obrigatorio()
 def assinaturas_cancelar_fatura():
@@ -3781,284 +3652,6 @@ def assinaturas_lembrete_fatura():
         conn.rollback()
         _log.exception("lembrete fatura id=%s", id_fatura)
         return jsonify(success=False, message="Não foi possível enviar o lembrete."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.get(f"{ASSINATURAS_PREFIX}/tenant/<int:id_tenant>")
-@login_obrigatorio()
-def assinaturas_detalhe_tenant(id_tenant: int):
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import detalhe_assinatura_admin
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        detalhe = detalhe_assinatura_admin(cur, id_tenant)
-        return jsonify(success=True, tenant=detalhe)
-    except ValueError as e:
-        return jsonify(success=False, message=str(e)), 400
-    except Exception:
-        _log.exception("detalhe assinatura tenant=%s", id_tenant)
-        return jsonify(success=False, message="Não foi possível abrir o detalhe."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{ASSINATURAS_PREFIX}/criar-assinatura-efi")
-@login_obrigatorio()
-def assinaturas_criar_efi():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import criar_assinatura_efi_admin
-
-    body = request.get_json(silent=True) or {}
-    try:
-        id_tenant = int(body.get("id_tenant") or 0)
-    except (TypeError, ValueError):
-        id_tenant = 0
-    if id_tenant <= 0:
-        return jsonify(success=False, message="Tenant inválido."), 400
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        out = criar_assinatura_efi_admin(cur, id_tenant)
-        conn.commit()
-        return jsonify(success=True, **out)
-    except ValueError as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception as e:
-        conn.rollback()
-        _log.exception("criar assinatura efi tenant=%s", id_tenant)
-        return jsonify(success=False, message=str(e) or "Não foi possível criar a assinatura na Efí."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{ASSINATURAS_PREFIX}/rebaixar-agora")
-@login_obrigatorio()
-def assinaturas_rebaixar_agora():
-    """Limpeza temporária: Explorar na hora, sem e-mail, cancela toda cobrança em aberto."""
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import rebaixar_agora_sem_aviso
-
-    body = request.get_json(silent=True) or {}
-    try:
-        id_tenant = int(body.get("id_tenant") or 0)
-    except (TypeError, ValueError):
-        id_tenant = 0
-    if id_tenant <= 0:
-        return jsonify(success=False, message="Tenant inválido."), 400
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        out = rebaixar_agora_sem_aviso(cur, id_tenant)
-        conn.commit()
-        return jsonify(success=True, message=out.get("mensagem") or "Plano rebaixado.")
-    except ValueError as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception:
-        conn.rollback()
-        _log.exception("rebaixar agora tenant=%s", id_tenant)
-        return jsonify(success=False, message="Não foi possível rebaixar o plano."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{ASSINATURAS_PREFIX}/cancelar-assinatura")
-@login_obrigatorio()
-def assinaturas_cancelar_assinatura():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import cancelar_plano_atual
-
-    body = request.get_json(silent=True) or {}
-    try:
-        id_tenant = int(body.get("id_tenant") or 0)
-    except (TypeError, ValueError):
-        id_tenant = 0
-    if id_tenant <= 0:
-        return jsonify(success=False, message="Tenant inválido."), 400
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        out = cancelar_plano_atual(cur, id_tenant)
-        conn.commit()
-        return jsonify(success=True, message=out.get("mensagem") or "Assinatura cancelada.")
-    except ValueError as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception:
-        conn.rollback()
-        _log.exception("cancelar assinatura admin tenant=%s", id_tenant)
-        return jsonify(success=False, message="Não foi possível cancelar a assinatura."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{ASSINATURAS_PREFIX}/fatura/<int:id_fatura>/anexar-nf")
-@login_obrigatorio()
-def assinaturas_anexar_nf(id_fatura: int):
-    """Anexa PDF da NFS-e (emitida na H74) à cobrança paga."""
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.financeiro.cobranca import anexar_nf_fatura
-
-    arq = request.files.get("nf") or request.files.get("arquivo")
-    if not arq or not (arq.filename or "").lower().endswith(".pdf"):
-        return jsonify(success=False, message="Anexe a nota fiscal em PDF."), 400
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT id_tenant, status FROM tbl_fatura WHERE id = %s",
-            (int(id_fatura),),
-        )
-        row = cur.fetchone()
-        if not row:
-            return jsonify(success=False, message="Fatura não encontrada."), 404
-        if (row[1] or "").strip().lower() != "pago":
-            return jsonify(success=False, message="Só é possível anexar NF em cobrança paga."), 400
-        tid = int(row[0])
-        pasta = _MOD_DIR.parents[2] / "upload" / f"tenant{tid}" / "assinatura_nf"
-        pasta.mkdir(parents=True, exist_ok=True)
-        nome = Path(arq.filename or "nota-fiscal.pdf").name
-        destino = pasta / f"{int(id_fatura)}.pdf"
-        arq.save(destino)
-        rel = f"upload/tenant{tid}/assinatura_nf/{destino.name}"
-        out = anexar_nf_fatura(cur, int(id_fatura), nf_nome=nome, nf_caminho=rel)
-        conn.commit()
-        return jsonify(success=True, message="Nota fiscal anexada.", **out)
-    except ValueError as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception as e:
-        conn.rollback()
-        _log.exception("anexar nf fatura=%s", id_fatura)
-        return jsonify(success=False, message=str(e) or "Falha ao anexar a nota."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.get(f"{ASSINATURAS_PREFIX}/fatura/<int:id_fatura>/nf")
-@login_obrigatorio()
-def assinaturas_baixar_nf(id_fatura: int):
-    if (r := _exigir_dev()) is not None:
-        return r
-    from flask import send_file
-
-    from sistema.financeiro.cobranca import caminho_nf_fatura
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        achou = caminho_nf_fatura(cur, int(id_fatura))
-    finally:
-        conn.close()
-    if not achou:
-        return jsonify(success=False, message="Nota fiscal ainda não anexada."), 404
-    rel, nome = achou
-    path = _MOD_DIR.parents[2] / rel
-    if not path.is_file():
-        return jsonify(success=False, message="Arquivo da nota não encontrado."), 404
-    return send_file(path, as_attachment=False, download_name=nome, mimetype="application/pdf")
-
-
-# --- API do Assistente ---
-ASSISTENTE_PREFIX = "/configuracoes/assistente"
-
-
-@config_bp.get(ASSISTENTE_PREFIX)
-@login_obrigatorio()
-def assistente_pagina():
-    if not session.get("eh_desenvolvedor"):
-        return redirect(url_for("dashboard.index"))
-    return render_template("frm_config_assistente.html", nav_ativo="config")
-
-
-# --- API Externa (parceiros / fornecedores) ---
-API_EXTERNA_PREFIX = "/configuracoes/api-externa"
-
-
-@config_bp.get(API_EXTERNA_PREFIX)
-@login_obrigatorio()
-def api_externa_pagina():
-    if not session.get("eh_desenvolvedor"):
-        return redirect(url_for("dashboard.index"))
-    return render_template("frm_config_api_externa.html", nav_ativo="config")
-
-
-# --- Hub H74 (NF-e / Painel HUB) ---
-HUB_H74_PREFIX = "/configuracoes/hub-h74"
-
-
-@config_bp.get(HUB_H74_PREFIX)
-@login_obrigatorio()
-def hub_h74_pagina():
-    if not session.get("eh_desenvolvedor"):
-        return redirect(url_for("dashboard.index"))
-    return render_template("frm_config_hub_h74.html", nav_ativo="config")
-
-
-@config_bp.get(f"{HUB_H74_PREFIX}/dados")
-@login_obrigatorio()
-def hub_h74_dados():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from api.fiscal.hub_nfe_config import obter_painel_config
-
-    conn = Var_ConectarBanco()
-    try:
-        painel = obter_painel_config(conn)
-        return jsonify(success=True, **painel)
-    except Exception as e:
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{HUB_H74_PREFIX}/salvar")
-@login_obrigatorio()
-def hub_h74_salvar():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from api.fiscal.hub_nfe_config import obter_painel_config, salvar_config_admin
-
-    payload = request.get_json(silent=True) or {}
-    conn = Var_ConectarBanco()
-    try:
-        salvar_config_admin(conn, payload)
-        conn.commit()
-        painel = obter_painel_config(conn)
-        return jsonify(success=True, message="Configuração Hub H74 salva.", **painel)
-    except Exception as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{HUB_H74_PREFIX}/testar")
-@login_obrigatorio()
-def hub_h74_testar():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from api.fiscal.hub_nfe_config import testar_conexao
-
-    conn = Var_ConectarBanco()
-    try:
-        resultado = testar_conexao(conn)
-        return jsonify(success=bool(resultado.get("ok")), **resultado)
-    except Exception as e:
-        return jsonify(success=False, ok=False, message=str(e)), 500
     finally:
         conn.close()
 
@@ -4435,320 +4028,21 @@ def integracao_status_padrao_excluir():
 
 
 
-@config_bp.get(f"{MANUTENCAO_TENANT_PREFIX}/reativacoes")
-@login_obrigatorio()
-def manutencao_tenant_reativacoes():
-    if (r := _exigir_dev()) is not None:
-        return r
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        from sistema.perfil.reativacao import (
-            listar_reativacoes_historico,
-            listar_solicitacoes_reativacao,
-        )
-
-        itens = listar_solicitacoes_reativacao(cur)
-        historico = listar_reativacoes_historico(cur)
-        conn.commit()
-        return jsonify(success=True, itens=itens, historico=historico)
-    except Exception as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/reativacoes/<int:id_tenant>/aprovar")
-@login_obrigatorio()
-def manutencao_tenant_reativar(id_tenant: int):
-    if (r := _exigir_dev()) is not None:
-        return r
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        from sistema.perfil.reativacao import enviar_email_conta_reativada, reativar_conta
-
-        res = reativar_conta(cur, int(id_tenant), id_admin=session.get("id_usuario"))
-        # Commit antes do e-mail: falha/Brevo lento não pode desfazer a reativação.
-        conn.commit()
-    except ValueError as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception as e:
-        conn.rollback()
-        _log.exception("manutencao reativar tenant %s", id_tenant)
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-    email_ok = False
-    email_msg = ""
-    email_destino = (res.get("email") or "").strip()
-    if email_destino:
-        try:
-            email_ok, email_msg = enviar_email_conta_reativada(
-                email=email_destino,
-                nome_usuario=res.get("nome_usuario") or "",
-                nome_conta=res.get("tenant_nome") or "",
-                cupom=res.get("cupom") or "REATIVA30",
-            )
-        except Exception as e:
-            _log.exception("e-mail reativação tenant %s", id_tenant)
-            email_ok, email_msg = False, str(e)
-    if email_ok:
-        extra = f" Conta ativa. E-mail enviado para {email_destino}."
-    elif email_destino:
-        extra = f" Conta ativa. E-mail não enviado ({email_msg or 'falha'})."
-    else:
-        extra = " Conta ativa. Sem e-mail do titular para aviso."
-    return jsonify(
-        success=True,
-        message=(res.get("mensagem") or "Conta reativada.") + extra,
-        cupom=res.get("cupom"),
-        email_ok=email_ok,
-        email=email_destino,
-        status="ativa",
-        id_tenant=int(id_tenant),
-    )
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/reativacoes/testar-email")
-@login_obrigatorio()
-def manutencao_tenant_reativacao_testar_email():
-    if (r := _exigir_dev()) is not None:
-        return r
-    body = request.get_json(silent=True) or {}
-    id_tenant = body.get("id") or body.get("id_tenant")
-    try:
-        id_tenant = int(id_tenant) if id_tenant else None
-    except (TypeError, ValueError):
-        id_tenant = None
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        from sistema.perfil.reativacao import EMAIL_TESTE, enviar_email_conta_reativada_teste
-
-        if id_tenant is None:
-            cur.execute(
-                """
-                SELECT c.id_tenant
-                FROM tbl_cancelamento_conta c
-                JOIN tbl_tenant t ON t.id = c.id_tenant
-                WHERE c.solicitacao_reativacao_em IS NOT NULL
-                  AND c.reativado_em IS NULL
-                  AND t.ativo = FALSE
-                ORDER BY c.solicitacao_reativacao_em DESC
-                LIMIT 1
-                """
-            )
-            row = cur.fetchone()
-            id_tenant = int(row[0]) if row else None
-        res = enviar_email_conta_reativada_teste(cur, id_tenant)
-        conn.commit()
-        if not res.get("ok"):
-            return jsonify(success=False, message=res.get("message") or "Falha", email=EMAIL_TESTE), 400
-        return jsonify(success=True, message=res.get("message"), email=EMAIL_TESTE, id_tenant=id_tenant)
-    except Exception as e:
-        conn.rollback()
-        _log.exception("manutencao reativacao testar-email")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.get(f"{MANUTENCAO_TENANT_PREFIX}/assistente/token")
-@login_obrigatorio()
-def manutencao_assistente_token_status():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from api.assistente import servico as assistente_servico
-
-    conn = Var_ConectarBanco()
-    try:
-        return jsonify(success=True, **assistente_servico.status_token(conn))
-    except Exception as e:
-        _log.exception("assistente token status")
-        return jsonify(success=False, message="Não foi possível carregar (migração sql/24 aplicada?)."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/assistente/token/gerar")
-@login_obrigatorio()
-def manutencao_assistente_token_gerar():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from api.assistente import servico as assistente_servico
-
-    body = request.get_json(silent=True) or {}
-    conn = Var_ConectarBanco()
-    try:
-        cfg, token = assistente_servico.gerar_token(
-            conn,
-            id_usuario=session.get("id_usuario"),
-            nome=(body.get("nome") or "Assistente").strip() or "Assistente",
-        )
-        conn.commit()
-        return jsonify(
-            success=True,
-            token=token,
-            cfg=cfg,
-            message="Guarde o token agora — ele não será mostrado de novo.",
-        )
-    except Exception as e:
-        conn.rollback()
-        _log.exception("assistente token gerar")
-        return jsonify(success=False, message="Não foi possível gerar o token (migração sql/24 aplicada?)."), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/assistente/token/revogar")
-@login_obrigatorio()
-def manutencao_assistente_token_revogar():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from api.assistente import servico as assistente_servico
-
-    conn = Var_ConectarBanco()
-    try:
-        st = assistente_servico.revogar_token(conn, id_usuario=session.get("id_usuario"))
-        conn.commit()
-        return jsonify(success=True, message="Token revogado.", **st)
-    except Exception as e:
-        conn.rollback()
-        _log.exception("assistente token revogar")
-        return jsonify(success=False, message="Não foi possível revogar o token."), 500
-    finally:
-        conn.close()
-
-
 @config_bp.get(f"{MANUTENCAO_TENANT_PREFIX}/fundador")
 @login_obrigatorio()
 def manutencao_tenant_fundador_lista():
     if (r := _exigir_dev()) is not None:
         return r
-    from sistema.planos.fornecedor_acompanhamento import (
-        FASE_ROTULO,
-        FASES,
-        enriquecer_fundadores_com_acompanhamento,
-    )
     from sistema.planos.fornecedor_fundador import listar_fundadores, status_programa
 
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        itens = enriquecer_fundadores_com_acompanhamento(cur, listar_fundadores(cur))
         return jsonify(
             success=True,
             status=status_programa(cur),
-            itens=itens,
-            fases=[{"id": f, "rotulo": FASE_ROTULO[f]} for f in FASES],
+            itens=listar_fundadores(cur),
         )
-    except Exception as e:
-        _log.exception("manutencao fundador lista")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/fundador/fase")
-@login_obrigatorio()
-def manutencao_tenant_fundador_fase():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.planos.fornecedor_acompanhamento import definir_fase
-
-    body = request.get_json(silent=True) or {}
-    try:
-        id_tenant = int(body.get("id") or 0)
-    except (TypeError, ValueError):
-        return jsonify(success=False, message="Tenant inválido."), 400
-    if not id_tenant:
-        return jsonify(success=False, message="Informe o fornecedor."), 400
-    autor = (session.get("nome") or session.get("email") or "DEV").strip() or "DEV"
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        res = definir_fase(
-            cur,
-            id_tenant,
-            body.get("fase"),
-            autor=autor,
-            motivo=(body.get("motivo") or "").strip() or None,
-        )
-        conn.commit()
-        return jsonify(success=True, **res)
-    except ValueError as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception as e:
-        conn.rollback()
-        _log.exception("manutencao fundador fase")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.post(f"{MANUTENCAO_TENANT_PREFIX}/fundador/contato")
-@login_obrigatorio()
-def manutencao_tenant_fundador_contato():
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.planos.fornecedor_acompanhamento import registrar_contato
-
-    body = request.get_json(silent=True) or {}
-    try:
-        id_tenant = int(body.get("id") or 0)
-    except (TypeError, ValueError):
-        return jsonify(success=False, message="Tenant inválido."), 400
-    if not id_tenant:
-        return jsonify(success=False, message="Informe o fornecedor."), 400
-    autor = (body.get("autor") or session.get("nome") or session.get("email") or "DEV").strip()
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        res = registrar_contato(
-            cur,
-            id_tenant,
-            canal=body.get("canal") or "whatsapp",
-            direcao=body.get("direcao") or "enviado",
-            resumo=body.get("resumo") or "",
-            fase_apos=body.get("fase_apos"),
-            autor=autor,
-            aplicar_fase=True,
-        )
-        conn.commit()
-        return jsonify(success=True, contato=res)
-    except ValueError as e:
-        conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception as e:
-        conn.rollback()
-        _log.exception("manutencao fundador contato")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        conn.close()
-
-
-@config_bp.get(f"{MANUTENCAO_TENANT_PREFIX}/fundador/<int:id_tenant>/contatos")
-@login_obrigatorio()
-def manutencao_tenant_fundador_contatos(id_tenant: int):
-    if (r := _exigir_dev()) is not None:
-        return r
-    from sistema.planos.fornecedor_acompanhamento import listar_contatos
-
-    conn = Var_ConectarBanco()
-    try:
-        cur = conn.cursor()
-        return jsonify(success=True, itens=listar_contatos(cur, id_tenant))
-    except Exception as e:
-        _log.exception("manutencao fundador contatos")
-        return jsonify(success=False, message=str(e)), 500
     finally:
         conn.close()
 
@@ -5002,6 +4296,168 @@ def status_pedido_aplicar():
         conn.rollback()
         _log.exception("Falha ao ajustar status do pedido %s", id_pedido)
         return jsonify(success=False, message="Erro interno ao alterar o status."), 500
+    finally:
+        conn.close()
+
+
+# --- Link Mercado Livre (importação catálogo fornecedor) ---
+
+LINK_ML_PREFIX = "/configuracoes/link-mercado-livre"
+
+
+@config_bp.get(LINK_ML_PREFIX)
+@login_obrigatorio()
+def link_ml_pagina():
+    if not session.get("eh_desenvolvedor"):
+        return redirect(url_for("dashboard.index"))
+    return render_template("frm_config_link_ml.html", nav_ativo="config")
+
+
+@config_bp.get(f"{LINK_ML_PREFIX}/tenants")
+@login_obrigatorio()
+def link_ml_tenants():
+    if (r := _exigir_dev()) is not None:
+        return r
+    q = (request.args.get("q") or "").strip()
+    conn = Var_ConectarBanco()
+    try:
+        cur = conn.cursor()
+        where = ["LOWER(COALESCE(t.tipo_negocio, '')) IN ('fornecedor', 'hibrido')"]
+        params: list = []
+        if q:
+            where.append(
+                "(CAST(t.id AS TEXT) ILIKE %s OR COALESCE(t.nome_fantasia, t.nome, '') ILIKE %s)"
+            )
+            like = f"%{q}%"
+            params.extend([like, like])
+        cur.execute(
+            f"""
+            SELECT t.id,
+                   COALESCE(NULLIF(TRIM(t.nome_fantasia), ''), NULLIF(TRIM(t.nome), ''), 'Tenant') AS nome,
+                   t.tipo_negocio,
+                   COALESCE(t.ativo, TRUE) AS ativo
+              FROM tbl_tenant t
+             WHERE {' AND '.join(where)}
+             ORDER BY nome
+             LIMIT 80
+            """,
+            params,
+        )
+        tenants = [
+            {
+                "id": int(r[0]),
+                "nome": r[1],
+                "tipo": r[2] or "",
+                "ativo": bool(r[3]),
+            }
+            for r in (cur.fetchall() or [])
+        ]
+        return jsonify(success=True, tenants=tenants)
+    finally:
+        conn.close()
+
+
+@config_bp.get(f"{LINK_ML_PREFIX}/convites")
+@login_obrigatorio()
+def link_ml_convites():
+    if (r := _exigir_dev()) is not None:
+        return r
+    try:
+        id_tenant = int(request.args.get("id_tenant") or 0)
+    except (TypeError, ValueError):
+        return jsonify(success=False, message="Tenant inválido."), 400
+    if id_tenant <= 0:
+        return jsonify(success=False, message="Selecione o tenant."), 400
+    from api.mercado_livre.import_convite import listar_convites_tenant, tabelas_ok
+
+    conn = Var_ConectarBanco()
+    try:
+        cur = conn.cursor()
+        if not tabelas_ok(cur):
+            return jsonify(
+                success=False,
+                message="Aplique __doc/sql/068_ml_import_convite.sql no banco.",
+            ), 503
+        return jsonify(success=True, convites=listar_convites_tenant(cur, id_tenant))
+    finally:
+        conn.close()
+
+
+@config_bp.post(f"{LINK_ML_PREFIX}/gerar")
+@login_obrigatorio()
+def link_ml_gerar():
+    if (r := _exigir_dev()) is not None:
+        return r
+    body = request.get_json(silent=True) or {}
+    try:
+        id_tenant = int(body.get("id_tenant") or 0)
+        horas = int(body.get("horas") or 24)
+    except (TypeError, ValueError):
+        return jsonify(success=False, message="Dados inválidos."), 400
+    from api.mercado_livre.import_convite import criar_convite
+
+    conn = Var_ConectarBanco()
+    try:
+        cur = conn.cursor()
+        conv = criar_convite(
+            cur,
+            id_tenant=id_tenant,
+            horas=horas,
+            criado_por=session.get("id_usuario"),
+        )
+        conn.commit()
+        base = (request.host_url or "").rstrip("/")
+        url = f"{base}/ml-importar/{conv['token']}"
+        return jsonify(
+            success=True,
+            link=url,
+            token_hint=conv["token_hint"],
+            valido_ate=conv["valido_ate"],
+            horas=horas,
+            id=conv["id"],
+            message=f"Link válido por {horas}h.",
+        )
+    except ValueError as e:
+        conn.rollback()
+        return jsonify(success=False, message=str(e)), 400
+    except RuntimeError as e:
+        conn.rollback()
+        return jsonify(success=False, message=str(e)), 503
+    except Exception:
+        conn.rollback()
+        _log.exception("Gerar link ML import")
+        return jsonify(success=False, message="Falha ao gerar link."), 500
+    finally:
+        conn.close()
+
+
+@config_bp.post(f"{LINK_ML_PREFIX}/revogar")
+@login_obrigatorio()
+def link_ml_revogar():
+    if (r := _exigir_dev()) is not None:
+        return r
+    body = request.get_json(silent=True) or {}
+    try:
+        id_convite = int(body.get("id") or body.get("id_convite") or 0)
+        id_tenant = int(body.get("id_tenant") or 0)
+    except (TypeError, ValueError):
+        return jsonify(success=False, message="Dados inválidos."), 400
+    from api.mercado_livre.import_convite import revogar_convite, tabelas_ok
+
+    conn = Var_ConectarBanco()
+    try:
+        cur = conn.cursor()
+        if not tabelas_ok(cur):
+            return jsonify(success=False, message="SQL 068 não aplicado."), 503
+        ok = revogar_convite(cur, id_convite, id_tenant)
+        conn.commit()
+        if not ok:
+            return jsonify(success=False, message="Convite não encontrado ou já revogado."), 404
+        return jsonify(success=True, message="Link revogado.")
+    except Exception:
+        conn.rollback()
+        _log.exception("Revogar link ML")
+        return jsonify(success=False, message="Falha ao revogar."), 500
     finally:
         conn.close()
 

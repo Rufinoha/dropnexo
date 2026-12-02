@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="{{ url_for('static', filename='style/public.css') }}?v=17" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='style/Clanding_fundador.css') }}?v=13" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style/Clanding_fundador.css') }}?v=12" />
   {% include "partials/gtag_analytics.html" %}
 </head>
 <body class="public-site FfLand">
@@ -38,7 +38,7 @@
           <p class="FfHero__eyebrow">Programa de abertura</p>
           <div class="FfHero__head">
             <h1 id="ff-hero-title">Seja um Fornecedor Fundador</h1>
-            <svg class="FfStamp" viewBox="20 0 380 300" role="img" aria-label="Grátis para sempre. Só {{ programa.vagas_max }} fornecedores nesta rodada.">
+            <svg class="FfStamp" viewBox="20 0 380 300" role="img" aria-label="Grátis para sempre. Só 10 fornecedores nesta rodada.">
               <defs>
                 <radialGradient id="ffSealGold" cx="34%" cy="28%" r="78%">
                   <stop offset="0%" stop-color="#fff6c4"/>
@@ -69,16 +69,15 @@
               <path fill="#1e3a8a" d="M362 196 L384 214 L362 214 Z"/>
               <path fill="#1e3a8a" d="M362 232 L384 214 L362 214 Z"/>
               <path fill="url(#ffRibbon)" d="M52 192 H368 L384 214 L368 236 H52 L36 214 Z"/>
-              <text x="210" y="220" text-anchor="middle" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="800" letter-spacing="0.5">SÓ {{ programa.vagas_max }} FORNECEDORES NESTA RODADA</text>
+              <text x="210" y="220" text-anchor="middle" fill="#fff" font-family="Outfit, sans-serif" font-size="13" font-weight="800" letter-spacing="0.6">SÓ 10 FORNECEDORES NESTA RODADA</text>
             </svg>
           </div>
           <p class="FfHero__pitch">
-            {{ revendedores_rede.texto if revendedores_rede and revendedores_rede.texto else "Revendedores cadastrados na rede" }}.
+            Mais de 700 revendedores ativos na rede.
             Você publica o catálogo, o vendedor pede vínculo e você aprova.
             O preço é o seu.
             Sem mensalidade e sem comissão, enquanto for Fornecedor Fundador ativo.
           </p>
-          <p class="FfHero__rule">{{ programa.texto_prazo_ativacao or "Para manter a vaga, publique pelo menos 20 produtos em até 14 dias e atenda os pedidos recebidos." }}</p>
 
           <ul class="FfHero__benefits">
             <li><strong>Você aprova</strong> quem revende</li>
@@ -99,7 +98,6 @@
           <article class="FfMockCard" aria-label="Exemplo de como o selo aparece na rede">
             <p class="FfMockCard__caption">Assim o vendedor te vê na rede</p>
             <div class="FfMockCard__body">
-              <span class="FfMockCard__exemplo">Exemplo</span>
               <img
                 class="FfMockCard__stamp"
                 src="{{ url_for('static', filename='imge/selo_fornecedor_fundador.png') }}"
@@ -184,7 +182,7 @@
 
       <div class="FfStory">
         <article>
-          <h3>Por que só {{ programa.vagas_max }}?</h3>
+          <h3>Por que só 10?</h3>
           <p>
             Queremos acompanhar de perto a implantação, integração e o dia a dia.
             Com poucas empresas, conseguimos ouvir, ajustar e entregar o que a operação precisa —
@@ -377,7 +375,7 @@
             {% if programa.aberto %}
             Restam {{ programa.vagas_restantes }} vaga(s) de Fornecedor Fundador
             {% else %}
-            As {{ programa.vagas_max }} vagas desta rodada estão preenchidas
+            As 10 vagas desta rodada estão preenchidas
             {% endif %}
           </h2>
           <p>

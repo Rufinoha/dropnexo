@@ -52,22 +52,10 @@
       iconeTech: "life-buoy",
     },
     {
-      titulo: "Hub H74",
-      texto: "URL e tokens NF-e/NFS-e (H74). Credenciais criptografadas no banco, com fallback do .env. Ambiente fica em NFS-e → Parâmetros.",
-      rota: "/configuracoes/hub-h74",
-      iconeTech: "nf_hub",
-    },
-    {
-      titulo: "API Externa",
-      texto: "Liberar por tenant o card de integração com API do fornecedor (produtos, estoque, webhook e documentação).",
-      rota: "/configuracoes/api-externa",
-      iconeTech: "checklist",
-    },
-    {
-      titulo: "API do Assistente",
-      texto: "Token dn_assist_… para o assistente de IA acompanhar fornecedores (fase, contatos e saúde). Só desenvolvedor.",
-      rota: "/configuracoes/assistente",
-      iconeTech: "life-buoy",
+      titulo: "Link Mercado Livre",
+      texto: "Gera link temporário para o fornecedor autenticar no ML e importar anúncios (pais+filhos+fotos) ao catálogo.",
+      rota: "/configuracoes/link-mercado-livre",
+      iconeTech: "shopping-bag",
     },
     {
       titulo: "Tarefas secundárias",

@@ -1,0 +1,89 @@
+.CfgMl_Grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-end;
+  margin-bottom: 0.9rem;
+}
+
+.CfgMl_Grow {
+  flex: 1 1 16rem;
+  min-width: 16rem;
+}
+
+.CfgMl_Resultado {
+  margin: 1rem 0 1.25rem;
+  padding: 1rem 1.05rem;
+  border: 1px solid #e6ebf2;
+  border-radius: 14px;
+  background: #fff;
+  max-width: 48rem;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.CfgMl_Label {
+  margin: 0;
+  font-weight: 700;
+  color: #021f81;
+}
+
+.CfgMl_LinkRow {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.CfgMl_LinkRow input {
+  flex: 1 1 16rem;
+  min-width: 12rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+
+.CfgMl_Meta {
+  margin: 0;
+  color: #475569;
+  font-size: 0.9rem;
+}
+
+.CfgMl_Historico h3 {
+  margin: 1.2rem 0 0.5rem;
+  font-size: 1rem;
+  color: #0f172a;
+}
+
+.CfgMl_Lista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-width: 48rem;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.CfgMl_Lista li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.85rem;
+  align-items: center;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid #e6ebf2;
+  border-radius: 10px;
+  background: #fff;
+  font-size: 0.9rem;
+}
+
+.CfgMl_Lista .hint {
+  font-family: ui-monospace, monospace;
+  color: #021f81;
+  font-weight: 600;
+}
+
+.CfgMl_Lista .muted {
+  color: #64748b;
+}
+
+.CfgMl_Lista button {
+  margin-left: auto;
+}

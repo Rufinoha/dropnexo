@@ -7,15 +7,15 @@
   <meta name="robots" content="noindex, nofollow" />
   {% include "partials/marca_favicon.html" %}
   <link rel="stylesheet" href="{{ url_for('static', filename='style/global_utils.css') }}" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='style/app_shell.css') }}?v=14" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style/app_shell.css') }}?v=8" />
   {% if session.get('id_usuario') %}
   <link rel="stylesheet" href="{{ url_for('static', filename='style/Cnovidades.css') }}?v=2" />
   {% endif %}
   {% block head_extra %}{% endblock %}
   <script defer src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-  <script defer src="{{ url_for('static', filename='script/global_utils.js') }}?v=15"></script>
-  <script defer src="{{ url_for('static', filename='script/app_shell.js') }}?v=13"></script>
+  <script defer src="{{ url_for('static', filename='script/global_utils.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='script/app_shell.js') }}?v=8"></script>
 </head>
 <body class="fg-app">
   {% set nome_usuario = session.get('nome', 'Usuário') %}
@@ -37,9 +37,7 @@
       apiTenants: "{{ url_for('auth.api_listar_tenants') }}",
       apiTrocarTenant: "{{ url_for('auth.api_trocar_tenant') }}",
       apiTrocarModulo: "{{ url_for('auth.api_trocar_modulo') }}",
-      apiTrocarHub: "{{ url_for('auth.api_trocar_hub') }}",
       moduloAtivo: {{ modulo_ativo|tojson }},
-      hubAtivo: {{ (hub_ativo or 'painel')|tojson }},
       idTenantAtual: {{ session.get('id_tenant')|tojson }},
       ehDesenvolvedor: {{ session.get('eh_desenvolvedor')|tojson }},
       urlDashboard: "{{ url_for('dashboard.index') }}",
@@ -101,34 +99,14 @@
 
       <nav class="fg-sidebar-nav" aria-label="Menu principal">
         {% for item in menu_sidebar %}
-          {% set _filhos = item.filhos or [] %}
-          {% if _filhos %}
-          {% set _filho_ativo = (_filhos | selectattr('nav_codigo', 'equalto', nav_ativo) | list | length > 0) %}
-          {% set _pai_ativo = (nav_ativo == item.nav_codigo) or _filho_ativo %}
-          <div class="fg-nav-group{% if _pai_ativo %} is-open{% endif %}" data-fg-nav-group="{{ item.nav_codigo }}">
-            <button type="button" class="fg-nav-item fg-nav-parent{% if _pai_ativo %} is-active{% endif %}" data-fg-submenu-toggle aria-expanded="{{ 'true' if _pai_ativo else 'false' }}" title="Recolher / expandir">
-              <svg class="fg-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">{{ item.icone_svg|safe }}</svg>
-              <span class="fg-nav-label">{{ item.nome }}</span>
-              <span class="fg-nav-caret" aria-hidden="true">▾</span>
-            </button>
-            <div class="fg-nav-sub"{% if not _pai_ativo %} hidden{% endif %}>
-              {% for f in _filhos %}
-              <a href="{{ f.url }}" class="fg-nav-item fg-nav-subitem{% if nav_ativo == f.nav_codigo %} is-active{% endif %}">
-                <span class="fg-nav-label">{{ f.nome }}{% if f.get('badge') %} <small class="fg-nav-badge">{{ f.badge }}</small>{% elif f.nome == 'NFe' %} <small class="fg-nav-badge">em breve</small>{% endif %}</span>
-              </a>
-              {% endfor %}
-            </div>
-          </div>
-          {% else %}
-          <a href="{{ item.url }}" class="fg-nav-item{% if nav_ativo == item.nav_codigo %} is-active{% endif %}">
-            <svg class="fg-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">{{ item.icone_svg|safe }}</svg>
-            <span class="fg-nav-label">{{ item.nome }}</span>
-            {% set _bn = (menu_badges_nav or {}).get(item.nav_codigo, 0) %}
-            {% if _bn %}
-            <span class="fg-menu-badge" aria-label="{{ _bn }} pendência(s)">{{ _bn if _bn < 100 else '99+' }}</span>
-            {% endif %}
-          </a>
+        <a href="{{ item.url }}" class="fg-nav-item{% if nav_ativo == item.nav_codigo %} is-active{% endif %}">
+          <svg class="fg-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">{{ item.icone_svg|safe }}</svg>
+          <span class="fg-nav-label">{{ item.nome }}</span>
+          {% set _bn = (menu_badges_nav or {}).get(item.nav_codigo, 0) %}
+          {% if _bn %}
+          <span class="fg-menu-badge" aria-label="{{ _bn }} pendência(s)">{{ _bn if _bn < 100 else '99+' }}</span>
           {% endif %}
+        </a>
         {% else %}
         <a href="{{ url_for('dashboard.index') }}" class="fg-nav-item{% if nav_ativo == 'inicio' %} is-active{% endif %}">
           <svg class="fg-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
@@ -154,43 +132,7 @@
     <div class="fg-main">
       <header class="fg-topbar">
         <div class="fg-topbar-left">
-          {% if exibir_seletor_hub %}
-          <div class="fg-hub-switcher" id="fg-hub-switcher">
-            <button type="button" class="fg-hub-trigger" id="fg-hub-trigger" aria-expanded="false" aria-haspopup="listbox" aria-controls="fg-hub-dropdown" title="Trocar módulo">
-              <span class="fg-hub-mod" aria-hidden="true">
-                <svg class="fg-hub-mod-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-                <span class="fg-hub-mod-txt">Módulo</span>
-              </span>
-              <span class="fg-hub-divider" aria-hidden="true"></span>
-              <span class="fg-hub-current">
-                {% if hub_ativo == 'financeiro' %}
-                <svg class="fg-hub-current-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 1v22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                {% else %}
-                <svg class="fg-hub-current-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-                {% endif %}
-                <span class="fg-hub-current-text">
-                  <strong id="fg-hub-label">{{ hub_ativo_rotulo or 'Painel' }}</strong>
-                  <small>Trocar</small>
-                </span>
-                <span class="fg-hub-caret" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </span>
-              </span>
-            </button>
-            <ul class="fg-hub-dropdown" id="fg-hub-dropdown" role="listbox" hidden>
-              {% for h in hubs_nav or [] %}
-              <li role="presentation">
-                <button type="button" role="option" data-hub="{{ h.codigo }}"{% if h.codigo == hub_ativo %} aria-selected="true"{% endif %}>
-                  <span>{{ h.rotulo }}</span>
-                  {% if h.codigo == 'financeiro' %}<small>Nota fiscal e mais</small>{% else %}<small>Operação do dia a dia</small>{% endif %}
-                </button>
-              </li>
-              {% endfor %}
-            </ul>
-          </div>
-          {% else %}
           <h1 class="fg-topbar-title">{% block topbar_title %}Painel{% endblock %}</h1>
-          {% endif %}
           {% block topbar_sub %}{% endblock %}
         </div>
         <div class="fg-topbar-right">
@@ -208,16 +150,15 @@
             </svg>
             <span id="fg_novidadesBadge" class="fg-novidades-badge" hidden aria-hidden="true"></span>
           </button>
-          {% set pode_entrar_tenant = session.get('eh_desenvolvedor') or session.get('acesso_tenant') or session.get('acesso_suporte') %}
-          <div class="fg-tenant-switcher{% if pode_entrar_tenant %} fg-tenant-switcher--dev{% endif %}" id="fg-tenant-switcher">
-            <button type="button" class="fg-tenant-chip" id="fg-tenant-trigger" aria-expanded="false" aria-haspopup="listbox" aria-controls="fg-tenant-dropdown" title="{% if pode_entrar_tenant %}Entrar em outra conta{% else %}Trocar conta{% endif %}">
-              {% if session.get('eh_desenvolvedor') %}<span class="fg-tenant-chip-prefix">DEV</span>{% elif session.get('acesso_suporte') %}<span class="fg-tenant-chip-prefix">Suporte</span>{% elif session.get('acesso_tenant') %}<span class="fg-tenant-chip-prefix">Acesso</span>{% endif %}
+          <div class="fg-tenant-switcher{% if session.get('eh_desenvolvedor') or session.get('acesso_suporte') %} fg-tenant-switcher--dev{% endif %}" id="fg-tenant-switcher">
+            <button type="button" class="fg-tenant-chip" id="fg-tenant-trigger" aria-expanded="false" aria-haspopup="listbox" aria-controls="fg-tenant-dropdown" title="{% if session.get('eh_desenvolvedor') or session.get('acesso_suporte') %}Entrar em outra conta{% else %}Trocar conta{% endif %}">
+              {% if session.get('eh_desenvolvedor') %}<span class="fg-tenant-chip-prefix">DEV</span>{% elif session.get('acesso_suporte') %}<span class="fg-tenant-chip-prefix">Suporte</span>{% endif %}
               <span class="fg-tenant-chip-label" id="fg-tenant-chip-label">{{ session.get('tenant_nome', '') }}</span>
               <svg class="fg-tenant-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
-            <div class="fg-tenant-dropdown" id="fg-tenant-dropdown" role="listbox" aria-label="{% if pode_entrar_tenant %}Tenants disponíveis{% else %}Contas disponíveis{% endif %}" hidden>
-              <p class="fg-tenant-dropdown-title">{% if pode_entrar_tenant %}Entrar no tenant{% else %}Suas contas{% endif %}</p>
-              {% if pode_entrar_tenant %}
+            <div class="fg-tenant-dropdown" id="fg-tenant-dropdown" role="listbox" aria-label="{% if session.get('eh_desenvolvedor') or session.get('acesso_suporte') %}Tenants disponíveis{% else %}Contas disponíveis{% endif %}" hidden>
+              <p class="fg-tenant-dropdown-title">{% if session.get('eh_desenvolvedor') or session.get('acesso_suporte') %}Entrar no tenant{% else %}Suas contas{% endif %}</p>
+              {% if session.get('eh_desenvolvedor') or session.get('acesso_suporte') %}
               <p class="fg-tenant-dropdown-note">Só tenants (contas). Fornecedores locais do armazém ficam fora desta lista.</p>
               <div class="fg-tenant-filtros" id="fg-tenant-filtros" role="group" aria-label="Filtrar por tipo de tenant">
                 <button type="button" class="fg-tenant-filtro is-active" data-filtro="todos">Todos</button>

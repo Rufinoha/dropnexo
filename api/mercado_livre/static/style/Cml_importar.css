@@ -1,0 +1,198 @@
+.Mlimp_Body {
+  margin: 0;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  background: linear-gradient(180deg, #f0f4ff 0%, #f8fafc 40%, #fff 100%);
+  color: #0f172a;
+  min-height: 100vh;
+}
+
+.Mlimp_Header {
+  padding: 1.4rem 1.25rem 0.5rem;
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.Mlimp_Brand {
+  margin: 0;
+  font-size: 0.8rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #021f81;
+  font-weight: 700;
+}
+
+.Mlimp_Header h1 {
+  margin: 0.2rem 0 0.35rem;
+  font-size: 1.45rem;
+  color: #021f81;
+}
+
+.Mlimp_Sub {
+  margin: 0;
+  color: #475569;
+  font-size: 0.92rem;
+}
+
+.Mlimp_Main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0.75rem 1.25rem 2.5rem;
+  display: grid;
+  gap: 1rem;
+}
+
+.Mlimp_Erro {
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.Mlimp_Card {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 1rem 1.1rem 1.15rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.Mlimp_Card h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1.05rem;
+  color: #021f81;
+}
+
+.Mlimp_Card p {
+  margin: 0 0 0.75rem;
+  color: #64748b;
+  font-size: 0.92rem;
+}
+
+.Mlimp_Conta {
+  color: #0f172a !important;
+  font-weight: 600;
+}
+
+.Mlimp_Acoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.Mlimp_BtnPrim,
+.Mlimp_BtnSec {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  padding: 0.55rem 1rem;
+  font-weight: 600;
+  font-size: 0.92rem;
+  cursor: pointer;
+  text-decoration: none;
+  border: 1px solid transparent;
+}
+
+.Mlimp_BtnPrim {
+  background: #021f81;
+  color: #fff;
+}
+
+.Mlimp_BtnPrim:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.Mlimp_BtnSec {
+  background: #fff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+.Mlimp_Filtros {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.Mlimp_Filtros input[type="search"],
+.Mlimp_Filtros select {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  min-width: 10rem;
+}
+
+.Mlimp_CheckAll {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  font-size: 0.88rem;
+  color: #334155;
+}
+
+.Mlimp_TabelaWrap {
+  overflow: auto;
+  max-height: 420px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.Mlimp_Tabela {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+.Mlimp_Tabela th,
+.Mlimp_Tabela td {
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid #f1f5f9;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.Mlimp_Tabela th {
+  position: sticky;
+  top: 0;
+  background: #f8fafc;
+  z-index: 1;
+  color: #475569;
+  font-weight: 600;
+}
+
+.Mlimp_Item {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.Mlimp_Item img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #f1f5f9;
+}
+
+.Mlimp_Resumo {
+  margin: 0.65rem 0 !important;
+  font-weight: 600;
+  color: #0f172a !important;
+}
+
+.Mlimp_Badge {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.Mlimp_Badge.active { background: #dcfce7; color: #166534; }
+.Mlimp_Badge.paused { background: #fef9c3; color: #854d0e; }
+.Mlimp_Badge.closed { background: #fee2e2; color: #991b1b; }

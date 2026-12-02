@@ -38,8 +38,22 @@ old/
 OLD/
 !OLD/HUBSUPPORT/.git/
 
-# SQL manual (migrações locais — não versionar)
+# SQL manual (migrações locais — não versionar; aplicar à mão no Postgres)
 *.sql
 __doc/sql/
-sql/*.sql
+**/sql/
+
+# Lixo / dumps / one-offs na raiz (nunca versionar)
+_tmp*
+/_tmp*
+/*_mesmonome*
+*_mesmonome*
+*_mesmonome.*
+/*.xlsx
+/*.xls
+/*.csv
+/*.pdf
+# dumps avulsos (ex.: extrato Efí) — não versionar
+/[a-f0-9][a-f0-9][a-f0-9][a-f0-9]*.json
+
 # Documentação interna (__doc/) — demais arquivos podem ser versionados

@@ -5,7 +5,7 @@ Marketplace B2B de distribuição digital — ecossistema **H74 HUB**.
 ## Subir localmente
 
 1. Copie `.env.example` para `.env` e configure `DB_PASSWORD_DEV` (+ Brevo se for testar e-mail).
-2. Crie banco, tabelas, perfis e usuário DEV: `python scripts/bootstrap_db.py`
+2. Banco já deve existir (SQL de migração é aplicado manualmente no Postgres quando necessário).
 3. Instale dependências: `pip install -r requirements.txt`
 4. Execute: `python app.py`
 5. Acesse: `http://127.0.0.1:5260`
@@ -16,7 +16,7 @@ Marketplace B2B de distribuição digital — ecossistema **H74 HUB**.
 - Formulário: `/cadastro?tipo=fornecedor` ou `?tipo=vendedor`.
 - Ativação: e-mail com link `/definir-senha?token=...`
 
-Documentação completa: `__doc/00 - Plano Mestre de Construção - DropNexo.md`
+Documentação: `__doc/00 - Plano Mestre de Construção - DropNexo.md` (único doc).
 
 ## Estrutura de pastas
 

@@ -2,9 +2,9 @@
 {% block title %}Financeiro — {{ MARCA_NOME }}{% endblock %}
 {% block topbar_title %}Financeiro{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('financeiro.static', filename='style/Cfinanceiro.css') }}?v=4" />
+<link rel="stylesheet" href="{{ url_for('financeiro.static', filename='style/Cfinanceiro.css') }}?v=1" />
 {% if not sem_acesso %}
-<link rel="stylesheet" href="{{ url_for('static', filename='style/Cefi_cartao.css') }}?v=9" />
+<link rel="stylesheet" href="{{ url_for('static', filename='style/Cefi_cartao.css') }}?v=8" />
 {% endif %}
 {% endblock %}
 {% block content %}
@@ -19,21 +19,16 @@
     <p>Somente o dono, admin ou perfil financeiro podem acessar este módulo.</p>
   </div>
   {% else %}
-  <nav class="Fin_Tabs" role="tablist">
-    <button type="button" class="Fin_Tab is-active" data-fin-tab="faturas">
-      <svg class="Fin_TabIcon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 4h16a1 1 0 0 1 1 1v3H3V5a1 1 0 0 1 1-1Zm-1 6h18v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9Zm3 2v2h4v-2H6Zm6 0v2h6v-2h-6Z"/></svg>
-      Faturas
-    </button>
-    <button type="button" class="Fin_Tab" data-fin-tab="plano">
-      <svg class="Fin_TabIcon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a5 5 0 1 1 0 10A5 5 0 0 1 12 2Zm0 12c4.4 0 8 2.2 8 5v1H4v-1c0-2.8 3.6-5 8-5Z"/></svg>
-      Meu plano
-    </button>
-  </nav>
+  <div class="Fin_Aviso">
+    <strong>Importante:</strong> no boleto o plano já é liberado na emissão. Sem pagamento em até
+    <strong>{{ dias_graca }} dias úteis</strong>, a conta volta ao <strong>Explorar (gratuito)</strong>.
+    Integrações <em>não são desconectadas</em>, mas o acesso e as atualizações/sync ficam bloqueados até regularizar.
+  </div>
 
-  <div class="Fin_Card" data-fin-panel="faturas">
+  <div class="Fin_Card">
     <div class="Fin_CardHead">
       <h3>Faturas</h3>
-      <span class="Fin_Meta" id="fin_metaEfi">{% if efi_ok %}Efí configurada{% else %}Efí não configurada no .env{% endif %}</span>
+      <span class="Fin_Meta" id="fin_metaEfi">{% if efi_ok %}Efi configurada{% else %}Efi não configurada no .env{% endif %}{% if efi_pix_ok %} · PIX ok{% else %} · PIX sem chave{% endif %}</span>
     </div>
     <div class="Fin_TableWrap">
       <table class="Fin_Table" id="fin_tabela">
@@ -56,20 +51,17 @@
     <p class="Fin_Pag" id="fin_paginacao" hidden></p>
   </div>
 
-  <div class="Fin_Card" data-fin-panel="plano" hidden>
+  {% if eh_dev %}
+  <div class="Fin_Card Fin_Dev">
     <div class="Fin_CardHead">
-      <h3>Meu plano</h3>
+      <h3>Log Efi ↔ DropNexo <span class="Fin_DevBadge">DEV</span></h3>
+      <button type="button" class="Cl_botaoFiltro" id="fin_btnLogs">Atualizar log</button>
     </div>
-    <div id="fin_plano_corpo">
-      <p class="Fin_Empty">Carregando…</p>
-    </div>
-    <div class="Fin_PlanoAcoes">
-      <a class="Cl_botaoFiltro" href="/meu-plano">Trocar de plano</a>
-      <button type="button" class="Cl_botaoFiltro" id="fin_btnTrocarForma">Trocar forma de pagamento</button>
-      <button type="button" class="Cl_botaoFiltro" id="fin_btnCancelarPlano">Cancelar plano atual</button>
+    <div class="Fin_LogBox" id="fin_logs">
+      <p class="Fin_Empty">Clique em Atualizar log.</p>
     </div>
   </div>
-
+  {% endif %}
   {% endif %}
 </div>
 {% endblock %}
@@ -78,13 +70,12 @@
 <script id="fin_cfg" type="application/json">{{ {
   "apiFaturas": url_for("financeiro.api_faturas"),
   "apiRegenerarBase": "/api/financeiro/faturas",
+  "apiLogs": url_for("financeiro.api_efi_logs") if eh_dev else "",
   "efiPayeeCode": efi_payee_code or "",
   "efiEnvironment": efi_environment or "sandbox",
-  "apiMeuPlano": url_for("financeiro.api_meu_plano"),
-  "apiCancelar": url_for("financeiro.api_cancelar_assinatura"),
-  "apiTrocarForma": url_for("financeiro.api_trocar_forma")
+  "ehDev": eh_dev
 }|tojson }}</script>
-<script defer src="{{ url_for('static', filename='script/Sefi_cartao.js') }}?v=12"></script>
-<script defer src="{{ url_for('financeiro.static', filename='script/Sfinanceiro.js') }}?v=11"></script>
+<script defer src="{{ url_for('static', filename='script/Sefi_cartao.js') }}?v=8"></script>
+<script defer src="{{ url_for('financeiro.static', filename='script/Sfinanceiro.js') }}?v=6"></script>
 {% endif %}
 {% endblock %}

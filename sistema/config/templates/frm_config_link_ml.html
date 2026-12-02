@@ -1,0 +1,62 @@
+{% extends "frm_base.html" %}
+{% block title %}Link Mercado Livre — {{ MARCA_NOME }}{% endblock %}
+{% set nav_ativo = 'config' %}
+{% block topbar_title %}Link Mercado Livre{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_crud.css') }}?v=3" />
+<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_link_ml.css') }}?v=1" />
+{% endblock %}
+{% block content %}
+<div class="Cl_ConfigPage">
+  <div class="Cl_ConfigPageHeader">
+    <h2>Link Mercado Livre</h2>
+    <a class="Cl_BtnLink" href="{{ url_for('config.configuracoes') }}">Voltar às Configurações</a>
+  </div>
+  <p class="Cl_ConfigSub">
+    Gere um link temporário para o fornecedor autenticar no Mercado Livre e importar anúncios
+    (pais + filhos + fotos + categorias + estoque) ao catálogo DropNexo. A conexão ML é efêmera.
+  </p>
+
+  <div class="CfgMl_Grid">
+    <label class="Cl_FormCampo">
+      <span>Buscar fornecedor</span>
+      <input type="search" id="cfgml_tenant_q" placeholder="Nome ou id" autocomplete="off" />
+    </label>
+    <button type="button" class="Cl_botaoFiltro" id="cfgml_tenant_buscar">Buscar</button>
+    <label class="Cl_FormCampo CfgMl_Grow">
+      <span>Tenant fornecedor</span>
+      <select id="cfgml_tenant"></select>
+    </label>
+  </div>
+
+  <div class="CfgMl_Grid">
+    <label class="Cl_FormCampo">
+      <span>Validade do link</span>
+      <select id="cfgml_horas">
+        <option value="1">1 hora</option>
+        <option value="6">6 horas</option>
+        <option value="24" selected>24 horas</option>
+        <option value="48">48 horas</option>
+      </select>
+    </label>
+    <button type="button" class="Cl_BtnSalvar" id="cfgml_gerar">Gerar link</button>
+  </div>
+
+  <section class="CfgMl_Resultado" id="cfgml_resultado" hidden>
+    <p class="CfgMl_Label">Link gerado</p>
+    <div class="CfgMl_LinkRow">
+      <input type="text" id="cfgml_link" readonly />
+      <button type="button" class="Cl_botaoFiltro" id="cfgml_copiar">Copiar</button>
+    </div>
+    <p class="CfgMl_Meta" id="cfgml_meta"></p>
+  </section>
+
+  <section class="CfgMl_Historico">
+    <h3>Links recentes deste tenant</h3>
+    <ul id="cfgml_lista" class="CfgMl_Lista"></ul>
+  </section>
+</div>
+{% endblock %}
+{% block page_js %}
+<script src="{{ url_for('config.static', filename='script/Sconfig_link_ml.js') }}?v=1"></script>
+{% endblock %}

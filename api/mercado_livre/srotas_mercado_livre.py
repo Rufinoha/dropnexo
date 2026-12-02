@@ -99,8 +99,23 @@ def oauth_iniciar():
 
 
 @ml_bp.get("/api/integracoes/mercado-livre/oauth/callback")
-@login_obrigatorio(exigir_tenant=False)
 def oauth_callback():
+    state = request.args.get("state") or ""
+    # Importação via link (fornecedor): sem login DropNexo; state = mlimp:…
+    if state.startswith("mlimp:"):
+        from api.mercado_livre.srotas_ml_importar import processar_callback_import
+
+        erro_ml = request.args.get("error")
+        if erro_ml:
+            return redirect(f"/ml-importar-retorno?erro={erro_ml}")
+        code_imp = request.args.get("code") or ""
+        if not code_imp:
+            return redirect("/ml-importar-retorno?erro=sem_code")
+        dest = processar_callback_import(state, code_imp)
+        return redirect(dest or "/ml-importar-retorno?erro=falha")
+
+    if not session.get("id_usuario"):
+        return redirect(url_for("auth.pagina_login", next=request.full_path.rstrip("?") or request.path))
     if not _pode_integracoes():
         return redirect(url_for("integracoes.pagina", erro="permissao"))
 
@@ -108,7 +123,6 @@ def oauth_callback():
     if erro:
         return redirect(url_for("integracoes.pagina", erro=erro))
 
-    state = request.args.get("state") or ""
     code = request.args.get("code") or ""
     if not code or state != session.get("ml_oauth_state"):
         return redirect(url_for("integracoes.pagina", erro="state_invalido"))

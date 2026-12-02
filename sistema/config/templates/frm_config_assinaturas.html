@@ -3,7 +3,7 @@
 {% set nav_ativo = 'config' %}
 {% block topbar_title %}Assinaturas e faturamento{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_assinaturas.css') }}?v=19" />
+<link rel="stylesheet" href="{{ url_for('config.static', filename='style/Cconfig_assinaturas.css') }}?v=5" />
 {% endblock %}
 {% block content %}
 <div class="Cl_ContainerApoio cl-page-principal Asf_Wrap">
@@ -11,8 +11,8 @@
     <div>
       <h2>Assinaturas e faturamento</h2>
       <p class="cl-page-desc">
-        Visão do dono da plataforma: pagamentos, notas fiscais, assinantes ativos,
-        inadimplência, bloqueios MED, conciliação Efí e cancelamentos do mês.
+        Visão do dono da plataforma: assinantes ativos com provisão de receita,
+        inadimplência, cobranças em aberto e faturamento (emitido × pago) mês a mês.
       </p>
     </div>
     <button type="button" class="Cl_BtnCancelar" id="asf_btnAtualizar">Atualizar</button>
@@ -23,29 +23,19 @@
   </p>
 
   <nav class="Asf_Tabs" role="tablist" aria-label="Seções do painel">
-    <button type="button" class="Asf_Tab is-active" data-tab="faturamento" role="tab" aria-selected="true">Faturamento</button>
-    <button type="button" class="Asf_Tab" data-tab="nota-fiscal" role="tab" aria-selected="false">Nota fiscal</button>
-    <button type="button" class="Asf_Tab" data-tab="ativos" role="tab" aria-selected="false">Ativos</button>
+    <button type="button" class="Asf_Tab is-active" data-tab="ativas" role="tab" aria-selected="true">Ativas</button>
     <button type="button" class="Asf_Tab" data-tab="inadimplencia" role="tab" aria-selected="false">Inadimplência</button>
-    <button type="button" class="Asf_Tab" data-tab="bloqueados" role="tab" aria-selected="false">Bloqueados</button>
-    <button type="button" class="Asf_Tab" data-tab="conciliacao" role="tab" aria-selected="false">Conciliação Efí</button>
-    <button type="button" class="Asf_Tab" data-tab="cancelados" role="tab" aria-selected="false">Cancelados</button>
+    <button type="button" class="Asf_Tab" data-tab="faturamento" role="tab" aria-selected="false">Faturamento</button>
   </nav>
 
   <p class="Asf_Status" id="asf_status">Carregando…</p>
 
-  <section class="Asf_Panel" id="asf_tab_ativos" data-tab-panel="ativos" role="tabpanel" hidden>
+  <section class="Asf_Panel is-active" id="asf_tab_ativas" data-tab-panel="ativas" role="tabpanel">
     <div class="Asf_Kpis" id="asf_ativas_kpis"></div>
     <div class="Asf_Card">
       <div class="Asf_CardHead">
-        <h3>Planos ativos (contam no MRR)</h3>
-        <span class="Asf_Hint" id="asf_ativas_hint">Cupom abaixo de 100% e planos pagos</span>
-      </div>
-      <div class="Asf_Filtros Asf_Filtros--linha">
-        <div class="form-campo">
-          <label for="asf_ativas_busca">Buscar tenant</label>
-          <input type="search" id="asf_ativas_busca" placeholder="Nome ou slug…" autocomplete="off" />
-        </div>
+        <h3>Assinantes ativos</h3>
+        <span class="Asf_Hint" id="asf_ativas_hint">—</span>
       </div>
       <div class="Asf_TabelaWrap">
         <table class="Asf_Tabela">
@@ -55,41 +45,17 @@
               <th>Plano</th>
               <th>Ciclo</th>
               <th>Forma</th>
-              <th>Valor</th>
+              <th>MRR</th>
+              <th>Ciclo (valor)</th>
               <th>Benefício</th>
-              <th>Data adesão</th>
+              <th>Prazo</th>
+              <th>A cobrar</th>
+              <th>Efí</th>
               <th>Próx. cobrança</th>
-              <th class="Asf_ColAcoes">Ações</th>
             </tr>
           </thead>
           <tbody id="asf_ativas_tbody">
-            <tr><td colspan="9" class="Asf_Empty">Carregando…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-    <div class="Asf_Card">
-      <div class="Asf_CardHead">
-        <h3>Cortesia / cupom 100%</h3>
-        <span class="Asf_Hint" id="asf_cortesia_hint">Não entram no MRR nem na provisão</span>
-      </div>
-      <div class="Asf_TabelaWrap">
-        <table class="Asf_Tabela">
-          <thead>
-            <tr>
-              <th>Tenant</th>
-              <th>Plano</th>
-              <th>Ciclo</th>
-              <th>Forma</th>
-              <th>Valor</th>
-              <th>Benefício</th>
-              <th>Data adesão</th>
-              <th>Próx. cobrança</th>
-              <th class="Asf_ColAcoes">Ações</th>
-            </tr>
-          </thead>
-          <tbody id="asf_cortesia_tbody">
-            <tr><td colspan="9" class="Asf_Empty">Carregando…</td></tr>
+            <tr><td colspan="11" class="Asf_Empty">Carregando…</td></tr>
           </tbody>
         </table>
       </div>
@@ -148,125 +114,7 @@
     </div>
   </section>
 
-  <section class="Asf_Panel" id="asf_tab_bloqueados" data-tab-panel="bloqueados" role="tabpanel" hidden>
-    <div class="Asf_Kpis" id="asf_bloq_kpis"></div>
-    <div class="Asf_Card">
-      <div class="Asf_CardHead">
-        <h3>Pagos bloqueados (MED)</h3>
-        <span class="Asf_Hint" id="asf_bloq_hint">PIX pago na Efí com contestação — aguarda liberação ou estorno</span>
-      </div>
-      <p class="Asf_Hint" id="asf_bloq_sync" style="margin:0 0 12px">—</p>
-      <div class="Asf_TabelaWrap">
-        <table class="Asf_Tabela">
-          <thead>
-            <tr>
-              <th>Tenant</th>
-              <th>Plano</th>
-              <th>Ref.</th>
-              <th>Valor</th>
-              <th>Pago em</th>
-              <th>MED</th>
-              <th>Motivo</th>
-              <th class="Asf_ColAcoes">Ações</th>
-            </tr>
-          </thead>
-          <tbody id="asf_bloq_tbody">
-            <tr><td colspan="8" class="Asf_Empty">Carregando…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <section class="Asf_Panel" id="asf_tab_conciliacao" data-tab-panel="conciliacao" role="tabpanel" hidden>
-    <div class="Asf_Filtros">
-      <div class="form-campo">
-        <label for="asf_mes_cx">Mês (caixa / pagamento)</label>
-        <select id="asf_mes_cx">
-          <option value="1">Janeiro</option>
-          <option value="2">Fevereiro</option>
-          <option value="3">Março</option>
-          <option value="4">Abril</option>
-          <option value="5">Maio</option>
-          <option value="6">Junho</option>
-          <option value="7">Julho</option>
-          <option value="8">Agosto</option>
-          <option value="9">Setembro</option>
-          <option value="10">Outubro</option>
-          <option value="11">Novembro</option>
-          <option value="12">Dezembro</option>
-        </select>
-      </div>
-      <div class="form-campo">
-        <label for="asf_ano_cx">Ano</label>
-        <select id="asf_ano_cx"></select>
-      </div>
-      <div class="form-campo Asf_FiltroAcao">
-        <label>&nbsp;</label>
-        <button type="button" class="Cl_BtnPrimario" id="asf_btnSyncEfi">Sincronizar com Efí</button>
-      </div>
-      <p class="Asf_FiltroHint">
-        Espelho das cobranças reais da Efí: só faturas com <strong>charge_id</strong> e valor &gt; 0.
-        O mês é o da <strong>data de pagamento</strong> (<code>pago_em</code> = paid_at).
-        Cortesia R$&nbsp;0 não entra. Use isto para conciliar com o extrato Efí / banco.
-      </p>
-    </div>
-
-    <div class="Asf_Kpis" id="asf_cx_kpis"></div>
-    <p class="Asf_Hint" id="asf_cx_sync" hidden></p>
-
-    <div class="Asf_Card">
-      <div class="Asf_CardHead">
-        <h3>Recebidos no mês (Efí)</h3>
-        <span class="Asf_Hint" id="asf_cx_recebidos_hint">—</span>
-      </div>
-      <div class="Asf_TabelaWrap">
-        <table class="Asf_Tabela">
-          <thead>
-            <tr>
-              <th>Pago em</th>
-              <th>Tenant</th>
-              <th>Charge Efí</th>
-              <th>Forma</th>
-              <th>Status</th>
-              <th>Valor</th>
-              <th class="Asf_ColAcoes">Ações</th>
-            </tr>
-          </thead>
-          <tbody id="asf_cx_recebidos_tbody">
-            <tr><td colspan="7" class="Asf_Empty">Carregando…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="Asf_Card">
-      <div class="Asf_CardHead">
-        <h3>Pendentes com charge (possível divergência)</h3>
-        <span class="Asf_Hint" id="asf_cx_div_hint">Charges ainda abertas no Drop — sync confirma se já pagaram na Efí</span>
-      </div>
-      <div class="Asf_TabelaWrap">
-        <table class="Asf_Tabela">
-          <thead>
-            <tr>
-              <th>Vencimento</th>
-              <th>Tenant</th>
-              <th>Charge Efí</th>
-              <th>Forma</th>
-              <th>Status</th>
-              <th>Valor</th>
-              <th class="Asf_ColAcoes">Ações</th>
-            </tr>
-          </thead>
-          <tbody id="asf_cx_div_tbody">
-            <tr><td colspan="7" class="Asf_Empty">Carregando…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <section class="Asf_Panel is-active" id="asf_tab_faturamento" data-tab-panel="faturamento" role="tabpanel">
+  <section class="Asf_Panel" id="asf_tab_faturamento" data-tab-panel="faturamento" role="tabpanel" hidden>
     <div class="Asf_Filtros">
       <div class="form-campo">
         <label for="asf_mes">Mês (competência)</label>
@@ -290,8 +138,8 @@
         <select id="asf_ano"></select>
       </div>
       <p class="Asf_FiltroHint">
-        Só <strong>pagamentos</strong>. Competência = mês do <strong>vencimento</strong> da fatura.
-        Em aberto, bloqueados e cancelados ficam nas outras abas.
+        Competência = mês do <strong>vencimento</strong> da fatura.
+        Assim o boleto que vence em agosto entra em agosto (mesmo se emitido em julho).
       </p>
     </div>
 
@@ -299,204 +147,64 @@
 
     <div class="Asf_Card">
       <div class="Asf_CardHead">
-        <h3>Ano <span id="asf_graf_ano">—</span> — Pagamentos</h3>
+        <h3>Ano <span id="asf_graf_ano">—</span> — Faturado × Pago</h3>
         <span class="Asf_Hint" id="asf_graf_hint">Por mês de vencimento</span>
       </div>
       <div class="Asf_Legenda">
-        <span class="Asf_LegendaItem"><i class="Asf_Dot Asf_Dot--pago"></i> Pago</span>
+        <span class="Asf_LegendaItem"><i class="Asf_Dot Asf_Dot--fat"></i> Faturado (emitido)</span>
+        <span class="Asf_LegendaItem"><i class="Asf_Dot Asf_Dot--pago"></i> Faturado e pago</span>
       </div>
-      <div class="Asf_Chart" id="asf_chart" aria-label="Gráfico anual de pagamentos"></div>
+      <div class="Asf_Chart" id="asf_chart" aria-label="Gráfico anual faturado versus pago"></div>
     </div>
 
     <div class="Asf_Card">
       <div class="Asf_CardHead">
-        <h3>Pagamentos do mês</h3>
-        <span class="Asf_Hint" id="asf_emitidas_hint">Faturas pagas na competência selecionada</span>
-      </div>
-      <div class="Asf_Filtros Asf_Filtros--linha">
-        <div class="form-campo">
-          <label for="asf_fat_busca">Buscar nome</label>
-          <input type="search" id="asf_fat_busca" placeholder="Tenant…" autocomplete="off" />
-        </div>
+        <h3>Cobranças em aberto</h3>
+        <span class="Asf_Hint" id="asf_aberto_hint">Emitidas / vencidas — receita que pode entrar</span>
       </div>
       <div class="Asf_TabelaWrap">
         <table class="Asf_Tabela">
           <thead>
             <tr>
-              <th>Pago em</th>
+              <th>Vencimento</th>
               <th>Tenant</th>
               <th>Plano</th>
               <th>Ref.</th>
               <th>Status</th>
               <th>Forma</th>
               <th>Valor</th>
-              <th class="Asf_ColAcoes">Ações</th>
+              <th></th>
             </tr>
           </thead>
-          <tbody id="asf_emitidas_tbody">
+          <tbody id="asf_aberto_tbody">
             <tr><td colspan="8" class="Asf_Empty">Carregando…</td></tr>
           </tbody>
         </table>
       </div>
     </div>
-  </section>
 
-  <section class="Asf_Panel" id="asf_tab_cancelados" data-tab-panel="cancelados" role="tabpanel" hidden>
-    <div class="Asf_Filtros">
-      <div class="form-campo">
-        <label for="asf_mes_cancel">Mês</label>
-        <select id="asf_mes_cancel">
-          <option value="1">Janeiro</option>
-          <option value="2">Fevereiro</option>
-          <option value="3">Março</option>
-          <option value="4">Abril</option>
-          <option value="5">Maio</option>
-          <option value="6">Junho</option>
-          <option value="7">Julho</option>
-          <option value="8">Agosto</option>
-          <option value="9">Setembro</option>
-          <option value="10">Outubro</option>
-          <option value="11">Novembro</option>
-          <option value="12">Dezembro</option>
-        </select>
-      </div>
-      <div class="form-campo">
-        <label for="asf_ano_cancel">Ano</label>
-        <select id="asf_ano_cancel"></select>
-      </div>
-      <p class="Asf_FiltroHint">
-        Planos e cobranças <strong>cancelados no mês</strong> selecionado.
-      </p>
-    </div>
-    <div class="Asf_Kpis" id="asf_cancel_kpis"></div>
     <div class="Asf_Card">
       <div class="Asf_CardHead">
-        <h3>Planos cancelados no mês</h3>
-        <span class="Asf_Hint" id="asf_cancel_planos_hint">—</span>
+        <h3>Pagamentos recentes</h3>
+        <span class="Asf_Hint">Últimas 80 faturas pagas</span>
       </div>
       <div class="Asf_TabelaWrap">
         <table class="Asf_Tabela">
-          <thead>
-            <tr>
-              <th>Tenant</th>
-              <th>Plano</th>
-              <th>Cancelado em</th>
-              <th>Efí</th>
-            </tr>
-          </thead>
-          <tbody id="asf_cancel_planos_tbody">
-            <tr><td colspan="4" class="Asf_Empty">Carregando…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-    <div class="Asf_Card">
-      <div class="Asf_CardHead">
-        <h3>Cobranças canceladas no mês</h3>
-        <span class="Asf_Hint" id="asf_cancel_cob_hint">—</span>
-      </div>
-      <div class="Asf_TabelaWrap">
-        <table class="Asf_Tabela">
-          <thead>
-            <tr>
-              <th>Cancelado em</th>
-              <th>Tenant</th>
-              <th>Plano</th>
-              <th>Ref.</th>
-              <th>Forma</th>
-              <th>Valor</th>
-            </tr>
-          </thead>
-          <tbody id="asf_cancel_cob_tbody">
-            <tr><td colspan="6" class="Asf_Empty">Carregando…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <section class="Asf_Panel Asf_Panel--nf" id="asf_tab_nota_fiscal" data-tab-panel="nota-fiscal" role="tabpanel" hidden>
-    <div class="Asf_NfHero">
-      <div class="Asf_NfHeroText">
-        <p class="Asf_NfEyebrow">Fila de emissão · H74</p>
-        <h3>Notas fiscais das assinaturas</h3>
-        <p>
-          Só entram cobranças <strong>pagas com valor</strong>. Emita na H74 com
-          <em>Dados NF</em>, baixe o PDF e anexe aqui.
-        </p>
-      </div>
-      <div class="Asf_NfHeroFiltros">
-        <div class="form-campo">
-          <label for="asf_mes_nf">Mês</label>
-          <select id="asf_mes_nf">
-            <option value="1">Janeiro</option>
-            <option value="2">Fevereiro</option>
-            <option value="3">Março</option>
-            <option value="4">Abril</option>
-            <option value="5">Maio</option>
-            <option value="6">Junho</option>
-            <option value="7">Julho</option>
-            <option value="8">Agosto</option>
-            <option value="9">Setembro</option>
-            <option value="10">Outubro</option>
-            <option value="11">Novembro</option>
-            <option value="12">Dezembro</option>
-          </select>
-        </div>
-        <div class="form-campo">
-          <label for="asf_ano_nf">Ano</label>
-          <select id="asf_ano_nf"></select>
-        </div>
-      </div>
-    </div>
-
-    <div class="Asf_Kpis Asf_Kpis--nf" id="asf_nf_kpis"></div>
-    <div class="Asf_NfProgress" id="asf_nf_progress" hidden>
-      <div class="Asf_NfProgressBar" id="asf_nf_progress_bar"></div>
-      <span class="Asf_NfProgressTxt" id="asf_nf_progress_txt"></span>
-    </div>
-
-    <div class="Asf_Card Asf_Card--nf">
-      <div class="Asf_CardHead">
-        <h3>Fila do mês</h3>
-        <span class="Asf_Hint" id="asf_nf_hint">—</span>
-      </div>
-      <div class="Asf_Filtros Asf_Filtros--linha Asf_Filtros--nf">
-        <div class="form-campo Asf_CampoGrow">
-          <label for="asf_nf_busca">Buscar tenant</label>
-          <input type="search" id="asf_nf_busca" placeholder="Nome ou #id…" autocomplete="off" />
-        </div>
-        <div class="form-campo">
-          <label for="asf_nf_status">Situação da nota</label>
-          <select id="asf_nf_status">
-            <option value="sem">Pendentes</option>
-            <option value="">Todas</option>
-            <option value="com">Anexadas</option>
-          </select>
-        </div>
-      </div>
-      <div class="Asf_TabelaWrap Asf_TabelaWrap--nf">
-        <table class="Asf_Tabela Asf_Tabela--nf">
           <thead>
             <tr>
               <th>Pago em</th>
               <th>Tenant</th>
               <th>Plano</th>
-              <th>Ref.</th>
-              <th>Forma</th>
+              <th>Ciclo</th>
               <th>Valor</th>
-              <th>Status NF</th>
-              <th class="Asf_ColDados">Dados</th>
-              <th class="Asf_ColAcoes">PDF</th>
             </tr>
           </thead>
-          <tbody id="asf_nf_tbody">
-            <tr><td colspan="9" class="Asf_Empty">Carregando…</td></tr>
+          <tbody id="asf_pagos_tbody">
+            <tr><td colspan="5" class="Asf_Empty">Carregando…</td></tr>
           </tbody>
         </table>
       </div>
     </div>
-    <input type="file" id="asf_nf_file" accept="application/pdf,.pdf" hidden />
   </section>
 </div>
 
@@ -504,13 +212,6 @@
   <button type="button" data-acao="lembrete" role="menuitem">Enviar lembrete</button>
   <button type="button" data-acao="detalhe" role="menuitem">Ver detalhe</button>
   <button type="button" data-acao="cancelar" class="is-perigo" role="menuitem">Cancelar cobrança</button>
-</div>
-
-<div class="Asf_Menu" id="asf_menu_ativa" hidden role="menu">
-  <button type="button" data-acao-ativa="detalhe" role="menuitem">Ver detalhes</button>
-  <button type="button" data-acao-ativa="criar_efi" role="menuitem">Criar assinatura no Efí</button>
-  <button type="button" data-acao-ativa="cancelar_assinatura" class="is-perigo" role="menuitem">Cancelar assinatura</button>
-  <button type="button" data-acao-ativa="cancelar_agora" class="is-perigo" role="menuitem">Cancelar agora</button>
 </div>
 
 <dialog class="Asf_Modal" id="asf_modal" aria-labelledby="asf_modal_titulo">
@@ -525,14 +226,7 @@
   "apiDados": url_for("config.assinaturas_faturamento_dados"),
   "apiCancelar": url_for("config.assinaturas_cancelar_fatura"),
   "apiLembrete": url_for("config.assinaturas_lembrete_fatura"),
-  "apiDetalhe": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
-  "apiTenant": url_for("config.assinaturas_faturamento_pagina") ~ "/tenant/",
-  "apiCriarEfi": url_for("config.assinaturas_criar_efi"),
-  "apiCancelarAssinatura": url_for("config.assinaturas_cancelar_assinatura"),
-  "apiRebaixarAgora": url_for("config.assinaturas_rebaixar_agora"),
-  "apiSyncEfi": url_for("config.assinaturas_sincronizar_efi"),
-  "apiAnexarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
-  "apiBaixarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/"
+  "apiDetalhe": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/"
 } | tojson }}</script>
-<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=19"></script>
+<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=6"></script>
 {% endblock %}

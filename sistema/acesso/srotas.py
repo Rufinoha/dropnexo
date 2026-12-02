@@ -56,12 +56,11 @@ def para_fornecedores():
     """Landing focada na oportunidade Fornecedor Fundador (não vitrine de planos)."""
     planos_home = catalogo_planos_home()
     programa = planos_home.get("programa_fundador") or {
-        "vagas_max": 15,
+        "vagas_max": 10,
         "vagas_usadas": 0,
-        "vagas_restantes": 15,
+        "vagas_restantes": 10,
         "aberto": True,
     }
-    vagas_txt = int(programa.get("vagas_max") or 15)
     faq = [
         (
             "Isso é um plano pago?",
@@ -73,7 +72,7 @@ def para_fornecedores():
             "Não. Nunca percentual sobre faturamento. A relação comercial com o vendedor é sua.",
         ),
         (
-            f"O que acontece quando as {vagas_txt} vagas acabarem?",
+            "O que acontece quando as 10 vagas acabarem?",
             "O programa desta rodada fecha. Quem já é Fundador mantém o benefício. "
             "Novos interessados entram na lista de espera.",
         ),
@@ -99,28 +98,14 @@ def para_fornecedores():
         else (planos_home.get("url_espera_fundador") or "/lista-espera-fundador")
     )
     cta_label = "Quero ser Fundador" if programa.get("aberto") else "Lista de espera"
-    revendedores = {"texto": "Revendedores cadastrados na rede", "arredondado": 0, "total": 0}
-    try:
-        from sistema.planos.fornecedor_fundador import texto_revendedores_rede
-
-        conn_rv = Var_ConectarBanco()
-        try:
-            cur_rv = conn_rv.cursor()
-            revendedores = texto_revendedores_rede(cur_rv)
-            conn_rv.commit()
-        finally:
-            conn_rv.close()
-    except Exception:
-        pass
     return render_template(
         "landing_fornecedor_fundador.html",
-        page_title=f"Fornecedor Fundador — DropNexo | até {vagas_txt} vagas",
+        page_title="Fornecedor Fundador — DropNexo | até 10 vagas",
         meta_description=(
-            f"Seja um dos {vagas_txt} Fornecedores Fundadores da DropNexo: acesso completo vitalício, "
+            "Seja um dos 10 Fornecedores Fundadores da DropNexo: acesso completo vitalício, "
             "selo na rede, voz no produto e suporte direto. Sem cartão. Sem comissão sobre vendas."
         ),
         programa=programa,
-        revendedores_rede=revendedores,
         faq=faq,
         url_home=url_for("public.home"),
         url_login=url_for("auth.pagina_login"),
@@ -278,66 +263,23 @@ from global_utils import (
 _log_auth = logging.getLogger(__name__)
 
 
-def garantir_colunas_acesso_usuario(cur) -> None:
-    """Garante flags de suporte / entrar em qualquer tenant em tbl_usuario."""
-    cur.execute(
-        """
-        ALTER TABLE tbl_usuario
-          ADD COLUMN IF NOT EXISTS acesso_suporte BOOLEAN NOT NULL DEFAULT FALSE,
-          ADD COLUMN IF NOT EXISTS acesso_tenant BOOLEAN NOT NULL DEFAULT FALSE
-        """
-    )
-
-
-def _tem_coluna_usuario(cur, coluna: str) -> bool:
+def expr_acesso_suporte(cur, alias: str = "u") -> str:
+    """Fragmento SQL. FALSE enquanto a coluna tbl_usuario.acesso_suporte não existir."""
+    if alias not in ("u",):
+        alias = "u"
     cur.execute(
         """
         SELECT 1
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name = 'tbl_usuario'
-          AND column_name = %s
+          AND column_name = 'acesso_suporte'
         LIMIT 1
-        """,
-        (coluna,),
+        """
     )
-    return bool(cur.fetchone())
-
-
-def expr_acesso_suporte(cur, alias: str = "u") -> str:
-    """Fragmento SQL. FALSE enquanto a coluna tbl_usuario.acesso_suporte não existir."""
-    if alias not in ("u",):
-        alias = "u"
-    try:
-        garantir_colunas_acesso_usuario(cur)
-    except Exception:
-        pass
-    if _tem_coluna_usuario(cur, "acesso_suporte"):
+    if cur.fetchone():
         return f"COALESCE({alias}.acesso_suporte, FALSE)"
     return "FALSE"
-
-
-def expr_acesso_tenant(cur, alias: str = "u") -> str:
-    """Fragmento SQL para acesso ao menu Entrar no tenant (todas as contas)."""
-    if alias not in ("u",):
-        alias = "u"
-    try:
-        garantir_colunas_acesso_usuario(cur)
-    except Exception:
-        pass
-    if _tem_coluna_usuario(cur, "acesso_tenant"):
-        return f"COALESCE({alias}.acesso_tenant, FALSE)"
-    return "FALSE"
-
-
-def pode_entrar_qualquer_tenant(sess: dict | None = None) -> bool:
-    """DEV, acesso_tenant ou acesso_suporte (legado) podem listar/entrar em qualquer conta."""
-    s = sess if sess is not None else session
-    return bool(
-        s.get("eh_desenvolvedor")
-        or s.get("acesso_tenant")
-        or s.get("acesso_suporte")
-    )
 
 
 def _aplicar_tenant_na_sessao(
@@ -355,7 +297,6 @@ def _aplicar_tenant_na_sessao(
     email: str | None = None,
     eh_desenvolvedor: bool | None = None,
     acesso_suporte: bool | None = None,
-    acesso_tenant: bool | None = None,
 ) -> None:
     session["id_usuario"] = id_usuario
     session["id_tenant"] = id_tenant
@@ -377,8 +318,6 @@ def _aplicar_tenant_na_sessao(
         session["eh_desenvolvedor"] = bool(eh_desenvolvedor)
     if acesso_suporte is not None:
         session["acesso_suporte"] = bool(acesso_suporte)
-    if acesso_tenant is not None:
-        session["acesso_tenant"] = bool(acesso_tenant)
     aplicar_permissoes_na_sessao(
         conn,
         id_perfil=id_perfil,
@@ -417,15 +356,13 @@ def api_login():
         conn = Var_ConectarBanco()
         cur = conn.cursor()
         expr_acesso = expr_acesso_suporte(cur)
-        expr_tenant = expr_acesso_tenant(cur)
         cur.execute(
             f"""
             SELECT u.id, u.senha_hash, u.ativo, u.nome, u.email, u.token_ativacao,
                    u.eh_desenvolvedor,
                    t.id, t.nome, t.slug, t.plano, t.tipo_negocio,
                    ut.id_perfil, pf.codigo, ut.id,
-                   {expr_acesso},
-                   {expr_tenant}
+                   {expr_acesso}
             FROM tbl_usuario u
             JOIN tbl_usuario_tenant ut ON ut.id_usuario = u.id AND ut.ativo = TRUE
             JOIN tbl_tenant t ON t.id = ut.id_tenant AND t.ativo = TRUE
@@ -438,44 +375,6 @@ def api_login():
         )
         row = cur.fetchone()
         if not row:
-            from sistema.perfil.reativacao import localizar_conta_encerrada
-
-            encerrada = localizar_conta_encerrada(cur, email)
-            if encerrada and encerrada.get("senha_hash"):
-                try:
-                    ok_enc = bcrypt.checkpw(
-                        senha.encode("utf-8"),
-                        encerrada["senha_hash"].encode("utf-8"),
-                    )
-                except Exception:
-                    ok_enc = False
-                if ok_enc:
-                    dia = encerrada.get("encerrada_em_br") or "—"
-                    if encerrada.get("ja_solicitou"):
-                        return jsonify(
-                            success=False,
-                            conta_encerrada=True,
-                            ja_solicitou=True,
-                            id_tenant=encerrada["id_tenant"],
-                            tenant_nome=encerrada["tenant_nome"],
-                            encerrada_em_br=dia,
-                            message=(
-                                f"A conta «{encerrada['tenant_nome']}» foi encerrada em {dia}. "
-                                "Seu pedido de reativação já está com a equipe DropNexo."
-                            ),
-                        ), 403
-                    return jsonify(
-                        success=False,
-                        conta_encerrada=True,
-                        ja_solicitou=False,
-                        id_tenant=encerrada["id_tenant"],
-                        tenant_nome=encerrada["tenant_nome"],
-                        encerrada_em_br=dia,
-                        message=(
-                            f"A conta «{encerrada['tenant_nome']}» foi encerrada em {dia}. "
-                            "Por isso o acesso ao painel está bloqueado."
-                        ),
-                    ), 403
             return jsonify(success=False, message="E-mail ou senha inválidos."), 401
 
         (
@@ -495,7 +394,6 @@ def api_login():
             perfil_codigo,
             id_vinculo,
             acesso_suporte,
-            acesso_tenant,
         ) = row
 
         # Token sem senha = ativação pendente. Token com senha = redefinição em andamento (login ainda ok).
@@ -530,7 +428,6 @@ def api_login():
             email=email_db,
             eh_desenvolvedor=eh_desenvolvedor,
             acesso_suporte=bool(acesso_suporte),
-            acesso_tenant=bool(acesso_tenant),
         )
 
         cur.execute(
@@ -631,61 +528,6 @@ def _enviar_email_redefinicao_senha(
         tag = "dropnexo_redefinir_senha"
     ok, msg, _ = enviar_email([email], assunto, html, tag=tag)
     return ok, msg
-
-
-@auth_bp.post("/api/auth/solicitar-reativacao")
-def api_solicitar_reativacao():
-    dados = request.get_json(silent=True) or {}
-    email = (dados.get("email") or "").strip().lower()
-    senha = dados.get("senha") or ""
-    confirmar = bool(dados.get("confirmar"))
-    try:
-        id_tenant = int(dados.get("id_tenant") or 0)
-    except (TypeError, ValueError):
-        id_tenant = 0
-    if not email or not senha:
-        return jsonify(success=False, message="Informe e-mail e senha."), 400
-    if not confirmar:
-        return jsonify(
-            success=False,
-            message="Marque a confirmação para pedir a reativação da conta.",
-        ), 400
-    if id_tenant <= 0:
-        return jsonify(success=False, message="Conta inválida."), 400
-    conn = None
-    try:
-        conn = Var_ConectarBanco()
-        cur = conn.cursor()
-        from sistema.perfil.reativacao import localizar_conta_encerrada, solicitar_reativacao
-
-        encerrada = localizar_conta_encerrada(cur, email)
-        if not encerrada or int(encerrada["id_tenant"]) != id_tenant:
-            return jsonify(success=False, message="Conta encerrada não encontrada."), 404
-        try:
-            ok = bcrypt.checkpw(senha.encode("utf-8"), encerrada["senha_hash"].encode("utf-8"))
-        except Exception:
-            ok = False
-        if not ok:
-            return jsonify(success=False, message="E-mail ou senha inválidos."), 401
-        res = solicitar_reativacao(
-            cur,
-            id_tenant=id_tenant,
-            id_usuario=int(encerrada["id_usuario"]),
-        )
-        conn.commit()
-        return jsonify(success=True, message=res["mensagem"], ja_solicitou=res.get("ja_solicitou"))
-    except ValueError as e:
-        if conn:
-            conn.rollback()
-        return jsonify(success=False, message=str(e)), 400
-    except Exception as e:
-        if conn:
-            conn.rollback()
-        _log_auth.exception("api_solicitar_reativacao falhou")
-        return jsonify(success=False, message=str(e)), 500
-    finally:
-        if conn:
-            conn.close()
 
 
 @auth_bp.post("/api/auth/solicitar-redefinicao")
@@ -911,87 +753,24 @@ _ROTULO_TIPO_TENANT = {
 }
 
 
-def _safe_ddl(cur, sql: str) -> None:
-    """DDL com savepoint — falha não aborta a listagem do seletor."""
-    try:
-        cur.execute("SAVEPOINT sp_tenant_ddl")
-        cur.execute(sql)
-        cur.execute("RELEASE SAVEPOINT sp_tenant_ddl")
-    except Exception:
-        try:
-            cur.execute("ROLLBACK TO SAVEPOINT sp_tenant_ddl")
-        except Exception:
-            pass
-
-
-def _garantir_coluna_inativado_em(cur) -> None:
-    _safe_ddl(cur, "ALTER TABLE tbl_tenant ADD COLUMN IF NOT EXISTS inativado_em TIMESTAMP NULL")
-
-
-def _iso_ts(valor) -> str:
-    if not valor:
-        return ""
-    try:
-        return valor.isoformat()
-    except Exception:
-        return str(valor)[:19]
-
-
-def _tem_coluna_tenant(cur, coluna: str) -> bool:
-    try:
-        cur.execute(
-            """
-            SELECT 1
-            FROM information_schema.columns
-            WHERE table_schema = current_schema()
-              AND table_name = 'tbl_tenant'
-              AND column_name = %s
-            """,
-            (coluna,),
-        )
-        return cur.fetchone() is not None
-    except Exception:
-        return False
-
-
 def _listar_tenants_dev(cur, id_tenant_atual: int | None) -> list[dict]:
     """Somente tenants reais (tbl_tenant) para o seletor DEV.
 
     Fornecedores locais do armazém (tbl_armazem_fornecedor) NÃO entram aqui —
     não são conta/tenant e não há o que “entrar”. Apenas neste menu de suporte.
-    Inclui ativos e inativos.
     """
-    _garantir_coluna_inativado_em(cur)
-    tem_criado = _tem_coluna_tenant(cur, "criado_em")
-    tem_inativado = _tem_coluna_tenant(cur, "inativado_em")
-    col_criado = "t.criado_em" if tem_criado else "NULL::timestamp"
-    col_inativado = "t.inativado_em" if tem_inativado else "NULL::timestamp"
     cur.execute(
-        f"""
-        SELECT t.id, t.nome, t.slug, t.plano, t.tipo_negocio, t.cidade, t.uf, t.documento,
-               COALESCE(t.ativo, TRUE),
-               {col_criado},
-               {col_inativado}
+        """
+        SELECT t.id, t.nome, t.slug, t.plano, t.tipo_negocio, t.cidade, t.uf, t.documento
         FROM tbl_tenant t
-        WHERE t.tipo_negocio IN ('fornecedor', 'vendedor', 'hibrido', 'armazem')
-        ORDER BY COALESCE(t.ativo, TRUE) DESC, t.nome ASC
+        WHERE t.ativo = TRUE
+          AND t.tipo_negocio IN ('fornecedor', 'vendedor', 'hibrido', 'armazem')
+        ORDER BY t.nome ASC
         """
     )
     itens = []
     for row in cur.fetchall():
-        (
-            tid,
-            nome,
-            slug,
-            plano,
-            tipo_negocio,
-            cidade,
-            uf,
-            documento,
-            ativo,
-            criado_em,
-            inativado_em,
-        ) = row
+        tid, nome, slug, plano, tipo_negocio, cidade, uf, documento = row
         tipo = (tipo_negocio or "").strip().lower()
         meta_partes = []
         if cidade and uf:
@@ -1012,11 +791,6 @@ def _listar_tenants_dev(cur, id_tenant_atual: int | None) -> list[dict]:
                 "perfil_codigo": "dono",
                 "perfil_nome": "Dono da conta",
                 "meta": " · ".join(meta_partes),
-                "ativo": bool(ativo),
-                "status": "ativo" if ativo else "inativo",
-                "status_label": "Ativo" if ativo else "Inativo",
-                "criado_em": _iso_ts(criado_em),
-                "inativado_em": _iso_ts(inativado_em) if not ativo else "",
                 "is_atual": tid == id_tenant_atual,
                 "eh_tenant": True,
             }
@@ -1037,12 +811,8 @@ def api_listar_tenants():
         conn = Var_ConectarBanco()
         cur = conn.cursor()
 
-        if pode_entrar_qualquer_tenant():
+        if eh_dev or session.get("acesso_suporte"):
             itens = _listar_tenants_dev(cur, id_tenant_atual)
-            try:
-                conn.commit()
-            except Exception:
-                pass
             return jsonify(
                 success=True,
                 itens=itens,
@@ -1081,13 +851,6 @@ def api_listar_tenants():
                 }
             )
         return jsonify(success=True, itens=itens, id_tenant_atual=id_tenant_atual)
-    except Exception as e:
-        try:
-            if conn:
-                conn.rollback()
-        except Exception:
-            pass
-        return jsonify(success=False, message=f"Falha ao listar contas: {e}"), 500
     finally:
         try:
             if cur:
@@ -1118,14 +881,12 @@ def api_trocar_tenant():
         conn = Var_ConectarBanco()
         cur = conn.cursor()
         expr_acesso = expr_acesso_suporte(cur)
-        expr_tenant = expr_acesso_tenant(cur)
         cur.execute(
             f"""
             SELECT u.nome, u.email, u.eh_desenvolvedor,
                    t.id, t.nome, t.slug, t.plano, t.tipo_negocio,
                    ut.id_perfil, pf.codigo, ut.id,
-                   {expr_acesso},
-                   {expr_tenant}
+                   {expr_acesso}
             FROM tbl_usuario u
             JOIN tbl_usuario_tenant ut ON ut.id_usuario = u.id AND ut.ativo = TRUE
             JOIN tbl_tenant t ON t.id = ut.id_tenant AND t.ativo = TRUE
@@ -1137,16 +898,15 @@ def api_trocar_tenant():
         )
         row = cur.fetchone()
 
-        if not row and pode_entrar_qualquer_tenant():
+        if not row and (session.get("eh_desenvolvedor") or session.get("acesso_suporte")):
             cur.execute(
                 f"""
                 SELECT u.nome, u.email, u.eh_desenvolvedor,
                        t.id, t.nome, t.slug, t.plano, t.tipo_negocio,
-                       {expr_acesso},
-                       {expr_tenant}
+                       {expr_acesso}
                 FROM tbl_usuario u
                 CROSS JOIN tbl_tenant t
-                WHERE u.id = %s AND t.id = %s
+                WHERE u.id = %s AND t.id = %s AND t.ativo = TRUE
                   AND t.tipo_negocio IN ('fornecedor', 'vendedor', 'hibrido', 'armazem')
                 LIMIT 1
                 """,
@@ -1154,10 +914,7 @@ def api_trocar_tenant():
             )
             row_dev = cur.fetchone()
             if row_dev:
-                (
-                    nome, email, eh_dev, tid, tenant_nome, tenant_slug, plano,
-                    tipo_negocio, acesso_suporte, acesso_tenant,
-                ) = row_dev
+                nome, email, eh_dev, tid, tenant_nome, tenant_slug, plano, tipo_negocio, acesso_suporte = row_dev
                 cur.execute("SELECT id FROM tbl_perfil WHERE codigo = 'dono' LIMIT 1")
                 perfil_row = cur.fetchone()
                 id_perfil = perfil_row[0] if perfil_row else 1
@@ -1176,7 +933,6 @@ def api_trocar_tenant():
                     email=email,
                     eh_desenvolvedor=eh_dev,
                     acesso_suporte=bool(acesso_suporte),
-                    acesso_tenant=bool(acesso_tenant),
                 )
                 conn.commit()
                 return jsonify(success=True, redirect=redirect)
@@ -1197,7 +953,6 @@ def api_trocar_tenant():
             perfil_codigo,
             id_vinculo,
             acesso_suporte,
-            acesso_tenant,
         ) = row
 
         _aplicar_tenant_na_sessao(
@@ -1214,7 +969,6 @@ def api_trocar_tenant():
             email=email,
             eh_desenvolvedor=eh_dev,
             acesso_suporte=bool(acesso_suporte),
-            acesso_tenant=bool(acesso_tenant),
         )
 
         cur.execute(
@@ -1239,60 +993,18 @@ def api_trocar_tenant():
 @auth_bp.post("/api/auth/trocar-modulo")
 @login_obrigatorio()
 def api_trocar_modulo():
-    from sistema.plataforma.sessao import (
-        HUB_FINANCEIRO,
-        garantir_hub_sessao,
-        modulos_disponiveis_sessao,
-        rotulo_modulo,
-    )
+    from sistema.plataforma.sessao import modulos_disponiveis_sessao, rotulo_modulo
 
     dados = request.get_json(silent=True) or {}
     codigo = (dados.get("modulo") or "").strip().lower()
     if codigo not in modulos_disponiveis_sessao():
         return jsonify(success=False, message="Módulo indisponível para esta conta."), 400
     session["modulo_ativo"] = codigo
-    redirect = (
-        url_for("nfse.notas")
-        if garantir_hub_sessao() == HUB_FINANCEIRO
-        else url_for("dashboard.index")
-    )
     return jsonify(
         success=True,
         modulo=codigo,
         rotulo=rotulo_modulo(codigo),
-        redirect=redirect,
-    )
-
-
-@auth_bp.post("/api/auth/trocar-hub")
-@login_obrigatorio()
-def api_trocar_hub():
-    """Troca hub do header: Painel ↔ Financeiro (tenants beta)."""
-    from sistema.plataforma.sessao import (
-        HUB_FINANCEIRO,
-        HUB_PAINEL,
-        HUBS_VALIDOS,
-        definir_hub_sessao,
-        rotulo_hub,
-        tenant_pode_hub_financeiro,
-    )
-
-    if not tenant_pode_hub_financeiro():
-        return jsonify(success=False, message="Hub Financeiro indisponível para esta conta."), 403
-    dados = request.get_json(silent=True) or {}
-    codigo = (dados.get("hub") or "").strip().lower()
-    if codigo not in HUBS_VALIDOS:
-        return jsonify(success=False, message="Hub inválido."), 400
-    hub = definir_hub_sessao(codigo)
-    if hub == HUB_FINANCEIRO:
-        redirect = url_for("nfse.notas")
-    else:
-        redirect = url_for("dashboard.index")
-    return jsonify(
-        success=True,
-        hub=hub,
-        rotulo=rotulo_hub(hub),
-        redirect=redirect,
+        redirect=url_for("dashboard.index"),
     )
 
 
@@ -1480,7 +1192,6 @@ def pagina_cadastro():
         titulo_tipo=titulos.get(tipo, "Conta"),
         programa_fundador=programa_fundador,
         url_lista_espera_fundador=url_for("cadastro.pagina_lista_espera_fundador"),
-        url_cadastro_vendedor=url_for("cadastro.pagina_cadastro", tipo="vendedor"),
     )
 
 
@@ -1555,10 +1266,7 @@ def api_cadastro_novo():
 
     if tipo_negocio in ("fornecedor", "armazem"):
         if len(nome_tenant) < 2:
-            return jsonify(success=False, message="Informe o nome fantasia."), 400
-        if tipo_negocio == "fornecedor":
-            # Nome fantasia em maiúsculas; razão social (nome_completo) permanece exatamente da Receita.
-            nome_tenant = nome_tenant.upper()
+            return jsonify(success=False, message="Informe o apelido ou nome fantasia."), 400
     else:
         if len(nome_tenant) < 2:
             nome_tenant = nome_completo[:120]
@@ -1640,14 +1348,6 @@ def api_cadastro_novo():
         id_tenant = cur.fetchone()[0]
 
         if tipo_negocio == "fornecedor":
-            cur.execute(
-                """
-                UPDATE tbl_tenant
-                SET razao_social = %s, nome_fantasia = %s
-                WHERE id = %s
-                """,
-                (nome_completo, nome_tenant, id_tenant),
-            )
             ids_parsed: list[int] = []
             for x in ids_segmentos_nichos:
                 try:
@@ -1657,9 +1357,9 @@ def api_cadastro_novo():
             salvar_segmentos_fornecedor(cur, id_tenant, ids_parsed, exigir_minimo=True)
             salvar_visivel_rede_vendedor(cur, id_tenant, True)
             sistema_erp = (dados.get("sistema_erp") or "").strip() or None
+            fundador_res = tentar_reservar_no_cadastro(cur, id_tenant, sistema_erp=sistema_erp)
         else:
-            sistema_erp = None
-        fundador_res = None
+            fundador_res = None
 
         if row_usuario:
             id_usuario, usuario_ativo, senha_hash, token_ativacao = row_usuario
@@ -1676,16 +1376,6 @@ def api_cadastro_novo():
                     "UPDATE tbl_usuario SET nome = %s, whatsapp = %s WHERE id = %s",
                     (nome_usuario, whatsapp, id_usuario),
                 )
-                # Reserva Fundador só depois do vínculo dono + WhatsApp.
-                if tipo_negocio == "fornecedor":
-                    fundador_res = tentar_reservar_no_cadastro(
-                        cur, id_tenant, sistema_erp=sistema_erp, whatsapp=whatsapp
-                    )
-                    from sistema.planos.fornecedor_acompanhamento import (
-                        salvar_triagem_e_fase_cadastro,
-                    )
-
-                    salvar_triagem_e_fase_cadastro(cur, id_tenant, dados.get("triagem"))
                 conn.commit()
                 notificar_se_novo_fundador(cur, fundador_res)
                 ok, msg = _enviar_email_nova_conta_vinculada(
@@ -1709,15 +1399,6 @@ def api_cadastro_novo():
                 "UPDATE tbl_usuario SET nome = %s, whatsapp = %s, token_ativacao = %s, token_expira_em = %s WHERE id = %s",
                 (nome_usuario, whatsapp, token_hash, expira, id_usuario),
             )
-            if tipo_negocio == "fornecedor":
-                fundador_res = tentar_reservar_no_cadastro(
-                    cur, id_tenant, sistema_erp=sistema_erp, whatsapp=whatsapp
-                )
-                from sistema.planos.fornecedor_acompanhamento import (
-                    salvar_triagem_e_fase_cadastro,
-                )
-
-                salvar_triagem_e_fase_cadastro(cur, id_tenant, dados.get("triagem"))
             conn.commit()
             notificar_se_novo_fundador(cur, fundador_res)
             link = f"{obter_base_url()}/definir-senha?token={raw}"
@@ -1760,15 +1441,6 @@ def api_cadastro_novo():
             "INSERT INTO tbl_usuario_tenant (id_usuario, id_tenant, id_perfil, ativo) VALUES (%s, %s, %s, TRUE)",
             (id_usuario, id_tenant, id_perfil_dono),
         )
-        if tipo_negocio == "fornecedor":
-            fundador_res = tentar_reservar_no_cadastro(
-                cur, id_tenant, sistema_erp=sistema_erp, whatsapp=whatsapp
-            )
-            from sistema.planos.fornecedor_acompanhamento import (
-                salvar_triagem_e_fase_cadastro,
-            )
-
-            salvar_triagem_e_fase_cadastro(cur, id_tenant, dados.get("triagem"))
         conn.commit()
         notificar_se_novo_fundador(cur, fundador_res)
 

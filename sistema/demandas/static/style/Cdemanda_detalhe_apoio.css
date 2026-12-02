@@ -634,47 +634,6 @@ body.dem-det-body {
   margin-top: 12px;
 }
 
-.dem-btn-fechar-chamado {
-  border-color: #fecaca !important;
-  color: #b91c1c !important;
-  background: #fff !important;
-}
-.dem-btn-fechar-chamado:hover {
-  background: #fef2f2 !important;
-  border-color: #f87171 !important;
-  color: #991b1b !important;
-}
-
-.dem-selo-n2 {
-  display: inline-block;
-  margin-top: 6px;
-  padding: 0.2rem 0.65rem;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: #5b21b6;
-  background: #ede9fe;
-}
-
-.dem-btn-n2 {
-  border-color: #c4b5fd !important;
-  color: #5b21b6 !important;
-  background: #fff !important;
-}
-.dem-btn-n2:hover {
-  background: #f5f3ff !important;
-  border-color: #8b5cf6 !important;
-}
-
-.dem-msg--interno {
-  border-left: 3px solid #a78bfa;
-  background: #f8f5ff;
-}
-.dem-msg--interno .dem-msg-autor {
-  color: #5b21b6;
-}
-
 .dem-anexos-help {
   margin: 14px 0 0;
   font-size: 12.5px;

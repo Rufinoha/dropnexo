@@ -506,47 +506,6 @@ def _garantir_cobranca_tenant(cur, id_tenant: int):
     )
 
 
-_MSG_CANCELE_ASSINATURA = (
-    "Esta conta tem uma assinatura ativa. "
-    "Cancele a assinatura primeiro em Financeiro, na aba Meu plano. "
-    "Só depois disso é possível cancelar a conta."
-)
-
-
-def _assinatura_ativa_da_sessao() -> bool:
-    tid = session.get("id_tenant")
-    if not tid:
-        return False
-    conn = None
-    try:
-        conn = Var_ConectarBanco()
-        cur = conn.cursor()
-        from sistema.financeiro.cobranca import conta_tem_assinatura_ativa
-
-        ativa = conta_tem_assinatura_ativa(cur, int(tid))
-        conn.commit()
-        return ativa
-    except Exception:
-        if conn:
-            conn.rollback()
-        return False
-    finally:
-        if conn:
-            conn.close()
-
-
-def _bloquear_se_assinatura_ativa(cur):
-    from sistema.financeiro.cobranca import conta_tem_assinatura_ativa
-
-    if conta_tem_assinatura_ativa(cur, int(session["id_tenant"])):
-        return jsonify(
-            success=False,
-            message=_MSG_CANCELE_ASSINATURA,
-            url="/financeiro#plano",
-        ), 409
-    return None
-
-
 @perfil_bp.get("/meu-perfil")
 @login_obrigatorio
 def meu_perfil():
@@ -554,12 +513,7 @@ def meu_perfil():
     aba = (request.args.get("aba") or "perfil").strip().lower()
     if aba not in abas or not abas.get(aba):
         aba = "perfil"
-    return render_template(
-        "frm_meu_perfil.html",
-        abas=abas,
-        aba_inicial=aba,
-        assinatura_ativa=_assinatura_ativa_da_sessao(),
-    )
+    return render_template("frm_meu_perfil.html", abas=abas, aba_inicial=aba)
 
 
 @perfil_bp.get("/api/meu-perfil")
@@ -646,12 +600,10 @@ def api_meu_perfil_dados():
 def api_meu_perfil_salvar():
     dados = request.get_json(silent=True) or {}
     nome = (dados.get("nome") or "").strip()
-    whatsapp_digitos = "".join(ch for ch in str(dados.get("whatsapp") or "") if ch.isdigit())
+    whatsapp = (dados.get("whatsapp") or "").strip() or None
 
     if len(nome) < 2:
         return jsonify(success=False, message="Informe o nome."), 400
-    if len(whatsapp_digitos) < 10 or len(whatsapp_digitos) > 15:
-        return jsonify(success=False, message="Informe um WhatsApp válido com DDD."), 400
 
     conn = None
     cur = None
@@ -667,7 +619,7 @@ def api_meu_perfil_salvar():
             UPDATE tbl_usuario SET nome = %s, whatsapp = %s
             WHERE id = %s
             """,
-            (nome, whatsapp_digitos, id_usuario),
+            (nome, whatsapp, id_usuario),
         )
         conn.commit()
         # Em suporte, não altera o nome da sessão do DEV no shell.
@@ -946,7 +898,7 @@ def api_minha_empresa_salvar():
     nome_completo = (dados.get("nome_completo") or "").strip()
     nome_fantasia = nome or (dados.get("nome_fantasia") or "").strip() or None
     if len(nome) < 2 or len(nome_completo) < 2:
-        return jsonify(success=False, message="Informe o nome fantasia e a razão social."), 400
+        return jsonify(success=False, message="Informe o apelido e a razão social."), 400
 
     cep = _so_digitos(dados.get("cep") or "")
     uf = (dados.get("uf") or "").strip().upper()
@@ -966,17 +918,13 @@ def api_minha_empresa_salvar():
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        cur.execute(
-            "SELECT tipo_pessoa, documento, tipo_negocio FROM tbl_tenant WHERE id = %s",
-            (id_tenant,),
-        )
+        cur.execute("SELECT tipo_pessoa, documento FROM tbl_tenant WHERE id = %s", (id_tenant,))
         row_tipo = cur.fetchone()
         if not row_tipo:
             return jsonify(success=False, message="Empresa não encontrada."), 404
 
         tipo_atual = (row_tipo[0] or "F").strip().upper()
         documento_atual = _so_digitos(row_tipo[1] or "")
-        tipo_negocio = (row_tipo[2] or "").strip().lower()
         tipo_solicitado = (dados.get("tipo_pessoa") or tipo_atual).strip().upper()
         documento_solicitado = _so_digitos(dados.get("documento") or documento_atual)
 
@@ -999,25 +947,6 @@ def api_minha_empresa_salvar():
                 return jsonify(success=False, message="Este CNPJ já está cadastrado."), 409
             tipo_final = "J"
             documento_final = documento_solicitado
-
-        # PJ: CNPJ e razão social são imutáveis (vêm do cadastro original / conversão F→J).
-        cur.execute(
-            "SELECT nome_completo, razao_social FROM tbl_tenant WHERE id = %s",
-            (id_tenant,),
-        )
-        row_id = cur.fetchone() or ("", "")
-        razao_atual = (row_id[1] or row_id[0] or "").strip()
-        if tipo_final == "J" and tipo_atual == "J":
-            documento_final = documento_atual
-            nome_completo = razao_atual or nome_completo
-            razao_gravar = razao_atual or (dados.get("razao_social") or "").strip() or None
-        else:
-            razao_gravar = (dados.get("razao_social") or "").strip() or nome_completo or None
-
-        # Fornecedor PJ: nome fantasia em maiúsculas; razão social permanece como enviada/cadastrada.
-        if tipo_negocio == "fornecedor" and tipo_final == "J":
-            nome = nome.upper()
-            nome_fantasia = (nome_fantasia or nome).upper()
 
         lista_ie = _normalizar_ies(dados.get("inscricoes_ie") or [])
         ie_padrao = _gravar_ies(cur, id_tenant, lista_ie)
@@ -1044,7 +973,7 @@ def api_minha_empresa_salvar():
             (
                 nome,
                 nome_completo,
-                razao_gravar,
+                (dados.get("razao_social") or "").strip() or None,
                 nome_fantasia,
                 tipo_final,
                 documento_final,
@@ -1483,10 +1412,6 @@ def api_cancelar_conta_iniciar():
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        bloqueio_assinatura = _bloquear_se_assinatura_ativa(cur)
-        if bloqueio_assinatura:
-            conn.rollback()
-            return bloqueio_assinatura
         cur.execute(
             """
             INSERT INTO tbl_cancelamento_conta (id_tenant, id_usuario, etapa)
@@ -1518,10 +1443,6 @@ def api_cancelar_conta_confirmar():
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        bloqueio_assinatura = _bloquear_se_assinatura_ativa(cur)
-        if bloqueio_assinatura:
-            conn.rollback()
-            return bloqueio_assinatura
         cur.execute(
             """
             UPDATE tbl_cancelamento_conta SET etapa = 2, motivo = %s
@@ -1548,10 +1469,6 @@ def api_cancelar_conta_exportar():
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        bloqueio_assinatura = _bloquear_se_assinatura_ativa(cur)
-        if bloqueio_assinatura:
-            conn.rollback()
-            return bloqueio_assinatura
         cur.execute("SELECT nome, slug, plano, documento FROM tbl_tenant WHERE id = %s", (id_tenant,))
         tenant = cur.fetchone()
         cur.execute("SELECT COUNT(*) FROM tbl_usuario_tenant WHERE id_tenant = %s", (id_tenant,))
@@ -1591,10 +1508,6 @@ def api_cancelar_conta_concluir():
     conn = Var_ConectarBanco()
     try:
         cur = conn.cursor()
-        bloqueio_assinatura = _bloquear_se_assinatura_ativa(cur)
-        if bloqueio_assinatura:
-            conn.rollback()
-            return bloqueio_assinatura
         cur.execute(
             "SELECT etapa FROM tbl_cancelamento_conta WHERE id_tenant = %s",
             (id_tenant,),
@@ -1602,9 +1515,6 @@ def api_cancelar_conta_concluir():
         row = cur.fetchone()
         if not row or int(row[0]) < 2:
             return jsonify(success=False, message="Conclua as etapas anteriores."), 400
-        from sistema.financeiro.cobranca import encerrar_billing_ao_cancelar_conta
-
-        encerrar_billing_ao_cancelar_conta(cur, int(id_tenant))
         cur.execute("UPDATE tbl_tenant SET ativo = FALSE WHERE id = %s", (id_tenant,))
         cur.execute(
             "UPDATE tbl_usuario_tenant SET ativo = FALSE WHERE id_tenant = %s",

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Importar Mercado Livre — {{ MARCA_NOME }}</title>
+  <meta name="robots" content="noindex, nofollow" />
+  {% include "partials/marca_favicon.html" %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='style/global_utils.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('ml_importar.static', filename='style/Cml_importar.css') }}?v=1" />
+  <script defer src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+</head>
+<body class="Mlimp_Body">
+  <header class="Mlimp_Header">
+    <div>
+      <p class="Mlimp_Brand">{{ MARCA_NOME }}</p>
+      <h1>Importar catálogo do Mercado Livre</h1>
+      {% if convite and not erro %}
+      <p class="Mlimp_Sub">
+        Destino: <strong>{{ convite.tenant_nome }}</strong>
+        · válido até {{ convite.valido_ate }}
+      </p>
+      {% endif %}
+    </div>
+  </header>
+
+  <main class="Mlimp_Main">
+    {% if erro %}
+    <div class="Mlimp_Erro" role="alert">{{ erro }}</div>
+    {% else %}
+    <div id="mlimp_app"
+         data-token="{{ token }}"
+         data-conectado="{{ '1' if convite and convite.status_sessao in ['conectado','importando'] else '0' }}"
+         data-ml-ok="{{ '1' if ml_ok else '0' }}">
+      <section class="Mlimp_Card" id="mlimp_auth">
+        <h2>1. Conectar conta Mercado Livre</h2>
+        <p>A conexão é temporária e será encerrada ao fechar esta página.</p>
+        <p id="mlimp_conta" class="Mlimp_Conta" hidden></p>
+        <div class="Mlimp_Acoes">
+          <a class="Mlimp_BtnPrim" id="mlimp_conectar" href="/api/ml-importar/oauth/iniciar?token={{ token }}">
+            Autenticar no Mercado Livre
+          </a>
+          <button type="button" class="Mlimp_BtnSec" id="mlimp_desconectar" hidden>Desconectar</button>
+        </div>
+      </section>
+
+      <section class="Mlimp_Card" id="mlimp_lista_sec" hidden>
+        <h2>2. Selecionar anúncios-pai</h2>
+        <div class="Mlimp_Filtros">
+          <input type="search" id="mlimp_busca" placeholder="Buscar título ou SKU" />
+          <select id="mlimp_status">
+            <option value="todos">Todos os status</option>
+            <option value="active">Ativos</option>
+            <option value="paused">Pausados</option>
+            <option value="closed">Encerrados</option>
+          </select>
+          <button type="button" class="Mlimp_BtnSec" id="mlimp_carregar">Atualizar lista</button>
+          <label class="Mlimp_CheckAll">
+            <input type="checkbox" id="mlimp_todos" /> Selecionar visíveis
+          </label>
+        </div>
+        <div class="Mlimp_TabelaWrap">
+          <table class="Mlimp_Tabela" id="mlimp_tabela">
+            <thead>
+              <tr>
+                <th></th>
+                <th>Anúncio</th>
+                <th>Status</th>
+                <th>SKU</th>
+                <th>Estoque</th>
+                <th>Vars</th>
+                <th>Preço</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="Mlimp_Resumo" id="mlimp_resumo">Nenhum item carregado.</p>
+        <button type="button" class="Mlimp_BtnPrim" id="mlimp_importar" disabled>
+          Importar ao DropNexo
+        </button>
+      </section>
+    </div>
+    {% endif %}
+  </main>
+
+  {% if not erro and token %}
+  <script src="{{ url_for('ml_importar.static', filename='script/Sml_importar.js') }}?v=1"></script>
+  {% endif %}
+</body>
+</html>

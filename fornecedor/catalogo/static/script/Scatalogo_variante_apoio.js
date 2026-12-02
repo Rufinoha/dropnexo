@@ -5,7 +5,6 @@
   let nivelModal = 2;
   let dadosPai = null;
   let atributosCache = {};
-  const MAX_IMAGENS_VARIANTE = 10;
   let galeriaPai = [];
   let imagensVariante = [];
   let imgDragCtx = null;
@@ -32,7 +31,6 @@
     wrap_descricao: document.getElementById("wrapDescricaoVariante"),
     hint_descricao_herda: document.getElementById("hint_descricao_herda"),
     hint_atributos: document.getElementById("hint_atributos"),
-    variacao_rotulo: document.getElementById("variacao_rotulo"),
     ativo: document.getElementById("ativo"),
     preco: document.getElementById("preco"),
     valor_drop: document.getElementById("valor_drop"),
@@ -346,10 +344,6 @@
     if (!id || idsVarianteSet().has(id)) return;
     const img = galeriaPai.find((i) => Number(i.id) === id);
     if (!img) return;
-    if (imagensVariante.length >= MAX_IMAGENS_VARIANTE) {
-      Swal.fire("Atenção", "Cada variação pode ter no máximo 10 imagens.", "warning");
-      return;
-    }
     const arr = imagensVariante.slice();
     const pos = Math.min(Math.max(0, toIdx ?? arr.length), arr.length);
     arr.splice(pos, 0, img);
@@ -637,28 +631,6 @@
       .join(" · ");
   }
 
-  function renderRotuloVariacao(atributos) {
-    const box = el.variacao_rotulo;
-    if (!box) return;
-    box.replaceChildren();
-    const entries = Object.entries(atributos || {}).filter(([, v]) => String(v || "").trim());
-    if (!entries.length) {
-      box.hidden = true;
-      return;
-    }
-    entries.forEach(([nome, valor]) => {
-      const chip = document.createElement("span");
-      chip.className = "Cat_VarRotuloItem";
-      const forte = document.createElement("strong");
-      forte.textContent = nome;
-      const txt = document.createElement("span");
-      txt.textContent = String(valor);
-      chip.append(forte, txt);
-      box.append(chip);
-    });
-    box.hidden = false;
-  }
-
   async function carregarGaleriaPai() {
     if (!idProduto) return;
     const r = await fetch(`${apiBase()}/imagens/lista?id_produto=${idProduto}`);
@@ -680,7 +652,6 @@
     atributosCache = d.atributos || {};
     descricaoPropria = (d.descricao_propria || "").trim();
     setDescricaoValue((d.descricao || pai?.descricao || "").trim());
-    renderRotuloVariacao(d.atributos);
     if (el.hint_atributos) {
       const attrTxt = rotuloAttr(d.atributos);
       el.hint_atributos.textContent = attrTxt ? `Variação: ${attrTxt}` : "";

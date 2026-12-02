@@ -281,331 +281,6 @@ _MESES_CURTOS = (
 
 # Competência do mês = vencimento (fallback: emissão)
 _SQL_MES_COMPETENCIA = "date_trunc('month', COALESCE(f.vencimento_em, f.criado_em))::date"
-# Caixa / conciliação Efí = mês em que o dinheiro entrou (pago_em)
-_SQL_MES_CAIXA = "date_trunc('month', f.pago_em)::date"
-_SQL_CHARGE_REAL = (
-    "NULLIF(TRIM(COALESCE(f.efi_charge_id, '')), '') IS NOT NULL "
-    "AND COALESCE(f.valor_centavos, 0) > 0"
-)
-
-
-def _montar_conciliacao(cur, ano_sel: int, mes_sel: int) -> dict[str, Any]:
-    """Espelho de cobranças Efí por data de pagamento (caixa), sem cortesia R$ 0."""
-    mes_ref = date(ano_sel, mes_sel, 1)
-
-    cur.execute(
-        f"""
-        SELECT
-          COALESCE(SUM(f.valor_centavos), 0)::bigint,
-          COUNT(*)::int,
-          COALESCE(SUM(CASE WHEN f.status = 'pago' THEN f.valor_centavos ELSE 0 END), 0)::bigint,
-          COUNT(*) FILTER (WHERE f.status = 'pago')::int,
-          COALESCE(SUM(CASE WHEN f.status = 'bloqueado' THEN f.valor_centavos ELSE 0 END), 0)::bigint,
-          COUNT(*) FILTER (WHERE f.status = 'bloqueado')::int
-        FROM tbl_fatura f
-        WHERE f.status IN ('pago', 'bloqueado')
-          AND f.pago_em IS NOT NULL
-          AND {_SQL_MES_CAIXA} = %s
-          AND {_SQL_CHARGE_REAL}
-        """,
-        (mes_ref,),
-    )
-    row = cur.fetchone() or (0, 0, 0, 0, 0, 0)
-    recebido_centavos = int(row[0] or 0)
-    recebido_qtd = int(row[1] or 0)
-    pago_centavos = int(row[2] or 0)
-    pago_qtd = int(row[3] or 0)
-    bloq_centavos = int(row[4] or 0)
-    bloq_qtd = int(row[5] or 0)
-
-    cur.execute(
-        f"""
-        SELECT
-          f.id, f.id_tenant, t.nome, f.referencia, f.plano_slug, f.valor_centavos,
-          f.status, f.forma_pagamento, f.pago_em, f.vencimento_em, f.efi_charge_id,
-          t.tipo_negocio
-        FROM tbl_fatura f
-        JOIN tbl_tenant t ON t.id = f.id_tenant
-        WHERE f.status IN ('pago', 'bloqueado')
-          AND f.pago_em IS NOT NULL
-          AND {_SQL_MES_CAIXA} = %s
-          AND {_SQL_CHARGE_REAL}
-        ORDER BY f.pago_em DESC, f.id DESC
-        LIMIT 500
-        """,
-        (mes_ref,),
-    )
-    recebidos = []
-    for r in cur.fetchall():
-        st = (r[6] or "").strip().lower()
-        forma = (r[7] or "").strip().lower()
-        recebidos.append(
-            {
-                "id_fatura": int(r[0]),
-                "id_tenant": int(r[1]),
-                "nome": (r[2] or "").strip() or f"Tenant #{r[1]}",
-                "referencia": r[3] or "",
-                "plano": str(r[4] or ""),
-                "plano_label": nome_plano_comercial(r[4], r[11]),
-                "valor_centavos": int(r[5] or 0),
-                "valor": _fmt_reais(r[5]),
-                "status": st,
-                "status_grupo": "bloqueado" if st == "bloqueado" else "pago",
-                "status_label": "Bloqueado" if st == "bloqueado" else "Pago",
-                "forma_pagamento": forma,
-                "forma_label": FORMA_LABEL.get(forma, forma or "—"),
-                "pago_em": _fmt_data(r[8]),
-                "pago_br": _fmt_data_br(r[8]),
-                "vencimento_br": _fmt_data_br(r[9]),
-                "efi_charge_id": str(r[10] or ""),
-            }
-        )
-
-    # Pendentes com charge real = possíveis buracos (paid na Efí ainda não baixado)
-    cur.execute(
-        f"""
-        SELECT
-          f.id, f.id_tenant, t.nome, f.referencia, f.plano_slug, f.valor_centavos,
-          f.status, f.forma_pagamento, f.vencimento_em, f.efi_charge_id, t.tipo_negocio
-        FROM tbl_fatura f
-        JOIN tbl_tenant t ON t.id = f.id_tenant
-        WHERE f.status IN ('pendente', 'vencido')
-          AND {_SQL_CHARGE_REAL}
-        ORDER BY f.vencimento_em ASC NULLS LAST, f.id ASC
-        LIMIT 200
-        """
-    )
-    divergencias = []
-    for r in cur.fetchall():
-        st = (r[6] or "").strip().lower()
-        forma = (r[7] or "").strip().lower()
-        divergencias.append(
-            {
-                "id_fatura": int(r[0]),
-                "id_tenant": int(r[1]),
-                "nome": (r[2] or "").strip() or f"Tenant #{r[1]}",
-                "referencia": r[3] or "",
-                "plano_label": nome_plano_comercial(r[4], r[10]),
-                "valor_centavos": int(r[5] or 0),
-                "valor": _fmt_reais(r[5]),
-                "status": st,
-                "status_label": "Vencida" if st == "vencido" else "Pendente",
-                "forma_label": FORMA_LABEL.get(forma, forma or "—"),
-                "vencimento_br": _fmt_data_br(r[8]),
-                "efi_charge_id": str(r[9] or ""),
-            }
-        )
-
-    # Série anual por caixa (pago_em)
-    cur.execute(
-        f"""
-        SELECT
-          {_SQL_MES_CAIXA} AS mes,
-          COALESCE(SUM(f.valor_centavos), 0)::bigint AS total,
-          COUNT(*)::int AS qtd
-        FROM tbl_fatura f
-        WHERE f.status IN ('pago', 'bloqueado')
-          AND f.pago_em IS NOT NULL
-          AND EXTRACT(YEAR FROM f.pago_em) = %s
-          AND {_SQL_CHARGE_REAL}
-        GROUP BY 1
-        ORDER BY 1
-        """,
-        (ano_sel,),
-    )
-    mapa: dict[int, dict] = {}
-    for r in cur.fetchall():
-        mdate = r[0]
-        if isinstance(mdate, date):
-            mapa[mdate.month] = {
-                "recebido_centavos": int(r[1] or 0),
-                "qtd": int(r[2] or 0),
-            }
-
-    _MESES = (
-        "Jan", "Fev", "Mar", "Abr", "Mai", "Jun",
-        "Jul", "Ago", "Set", "Out", "Nov", "Dez",
-    )
-    serie = []
-    for m in range(1, 13):
-        d = mapa.get(m) or {"recebido_centavos": 0, "qtd": 0}
-        serie.append(
-            {
-                "mes": m,
-                "mes_label": _MESES[m - 1],
-                "recebido_centavos": d["recebido_centavos"],
-                "recebido": _fmt_reais(d["recebido_centavos"]),
-                "qtd": d["qtd"],
-            }
-        )
-
-    return {
-        "filtros": {
-            "ano": ano_sel,
-            "mes": mes_sel,
-            "mes_label": f"{mes_sel:02d}/{ano_sel}",
-            "criterio": "pago_em",
-            "criterio_label": "Data de pagamento (caixa / Efí paid_at)",
-        },
-        "resumo": {
-            "recebido_mes_centavos": recebido_centavos,
-            "recebido_mes": _fmt_reais(recebido_centavos),
-            "recebido_mes_qtd": recebido_qtd,
-            "pago_mes_centavos": pago_centavos,
-            "pago_mes": _fmt_reais(pago_centavos),
-            "pago_mes_qtd": pago_qtd,
-            "bloqueado_mes_centavos": bloq_centavos,
-            "bloqueado_mes": _fmt_reais(bloq_centavos),
-            "bloqueado_mes_qtd": bloq_qtd,
-            "divergencias_qtd": len(divergencias),
-            "divergencias_centavos": sum(int(x["valor_centavos"]) for x in divergencias),
-            "divergencias": _fmt_reais(sum(int(x["valor_centavos"]) for x in divergencias)),
-        },
-        "recebidos_mes": recebidos,
-        "divergencias": divergencias,
-        "serie_ano": {
-            "ano": ano_sel,
-            "meses": serie,
-            "recebido_ano_centavos": sum(x["recebido_centavos"] for x in serie),
-            "recebido_ano": _fmt_reais(sum(x["recebido_centavos"] for x in serie)),
-        },
-    }
-
-
-def _so_digitos(valor: Any) -> str:
-    return "".join(ch for ch in str(valor or "") if ch.isdigit())
-
-
-def _fmt_doc_br(doc: Any) -> str:
-    d = _so_digitos(doc)
-    if len(d) == 11:
-        return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}"
-    if len(d) == 14:
-        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
-    return (str(doc or "")).strip()
-
-
-def _fmt_cep_br(cep: Any) -> str:
-    d = _so_digitos(cep)
-    if len(d) == 8:
-        return f"{d[:5]}-{d[5:]}"
-    return (str(cep or "")).strip()
-
-
-def _montar_nota_fiscal(cur, ano_sel: int, mes_sel: int) -> dict[str, Any]:
-    """Cobranças pagas no mês (por pago_em) para anexar NFS-e emitida na H74."""
-    itens: list[dict[str, Any]] = []
-    try:
-        cur.execute("SAVEPOINT sp_asf_nf")
-        cur.execute(
-            """
-            SELECT f.id, f.id_tenant,
-                   COALESCE(NULLIF(t.nome_fantasia, ''), NULLIF(t.nome, ''), ''),
-                   f.referencia, f.plano_slug, f.valor_centavos, f.pago_em,
-                   f.forma_pagamento, t.tipo_negocio,
-                   COALESCE(NULLIF(TRIM(f.nf_caminho), ''), '') <> '',
-                   f.nf_nome, f.nf_anexado_em,
-                   COALESCE(NULLIF(TRIM(t.documento), ''), ''),
-                   COALESCE(
-                     NULLIF(TRIM(t.razao_social), ''),
-                     NULLIF(TRIM(t.nome_completo), ''),
-                     NULLIF(TRIM(t.nome_fantasia), ''),
-                     NULLIF(TRIM(t.nome), ''),
-                     ''
-                   ),
-                   COALESCE(NULLIF(TRIM(t.cep), ''), ''),
-                   COALESCE(
-                     NULLIF(TRIM(t.celular_comercial), ''),
-                     NULLIF(TRIM(t.telefone_comercial), ''),
-                     ''
-                   ),
-                   COALESCE(NULLIF(TRIM(t.logradouro), ''), ''),
-                   COALESCE(NULLIF(TRIM(t.numero), ''), ''),
-                   COALESCE(NULLIF(TRIM(t.complemento), ''), ''),
-                   COALESCE(NULLIF(TRIM(t.bairro), ''), ''),
-                   COALESCE(NULLIF(TRIM(t.cidade), ''), ''),
-                   COALESCE(NULLIF(TRIM(t.uf), ''), '')
-            FROM tbl_fatura f
-            JOIN tbl_tenant t ON t.id = f.id_tenant
-            WHERE f.status = 'pago'
-              AND f.pago_em IS NOT NULL
-              AND COALESCE(f.valor_centavos, 0) > 0
-              AND EXTRACT(YEAR FROM f.pago_em) = %s
-              AND EXTRACT(MONTH FROM f.pago_em) = %s
-            ORDER BY
-              CASE WHEN COALESCE(NULLIF(TRIM(f.nf_caminho), ''), '') = '' THEN 0 ELSE 1 END,
-              f.pago_em DESC, f.id DESC
-            LIMIT 300
-            """,
-            (ano_sel, mes_sel),
-        )
-        for row in cur.fetchall():
-            forma = (row[7] or "").strip().lower()
-            tem_nf = bool(row[9])
-            plano_label = nome_plano_comercial(row[4], row[8])
-            ref = row[3] or ""
-            telefone_digits = _so_digitos(row[15])
-            itens.append(
-                {
-                    "id_fatura": int(row[0]),
-                    "id_tenant": int(row[1]),
-                    "nome": (row[2] or "").strip() or f"Tenant #{row[1]}",
-                    "referencia": ref,
-                    "plano": str(row[4] or ""),
-                    "plano_label": plano_label,
-                    "valor_centavos": int(row[5] or 0),
-                    "valor": _fmt_reais(row[5]),
-                    "pago_em": _fmt_data(row[6]),
-                    "pago_br": _fmt_data_br(row[6]),
-                    "forma_label": FORMA_LABEL.get(forma, forma or "—"),
-                    "tem_nf": tem_nf,
-                    "nf_nome": (row[10] or "").strip() if tem_nf else "",
-                    "nf_anexado_br": _fmt_data_br(row[11]) if tem_nf else "",
-                    "tomador": {
-                        "documento": _fmt_doc_br(row[12]),
-                        "nome": (row[13] or "").strip() or (row[2] or "").strip() or f"Tenant #{row[1]}",
-                        "cep": _fmt_cep_br(row[14]),
-                        "telefone": telefone_digits,
-                        "endereco": (row[16] or "").strip(),
-                        "numero": (row[17] or "").strip(),
-                        "complemento": (row[18] or "").strip(),
-                        "bairro": (row[19] or "").strip(),
-                        "cidade": (row[20] or "").strip(),
-                        "uf": (row[21] or "").strip().upper()[:2],
-                    },
-                    "servico": {
-                        "discriminacao": (
-                            f"Mensalidade DropNexo — plano {plano_label}"
-                            + (f" — ref. {ref}" if ref else "")
-                        ),
-                        "valor": _fmt_reais(row[5]),
-                        "valor_centavos": int(row[5] or 0),
-                    },
-                }
-            )
-        cur.execute("RELEASE SAVEPOINT sp_asf_nf")
-    except Exception:
-        _rollback_sp(cur, "sp_asf_nf")
-        itens = []
-
-    sem_nf = sum(1 for i in itens if not i.get("tem_nf"))
-    com_nf = sum(1 for i in itens if i.get("tem_nf"))
-    valor_sem = sum(int(i.get("valor_centavos") or 0) for i in itens if not i.get("tem_nf"))
-    return {
-        "filtros": {
-            "ano": ano_sel,
-            "mes": mes_sel,
-            "mes_label": f"{mes_sel:02d}/{ano_sel}",
-        },
-        "resumo": {
-            "qtd": len(itens),
-            "sem_nf": sem_nf,
-            "com_nf": com_nf,
-            "valor_sem_nf": _fmt_reais(valor_sem),
-            "valor_sem_nf_centavos": valor_sem,
-        },
-        "itens": itens,
-    }
 
 
 def painel_assinaturas(
@@ -615,14 +290,6 @@ def painel_assinaturas(
     mes: int | None = None,
 ) -> dict[str, Any]:
     cur = conn.cursor()
-    try:
-        from sistema.financeiro.cobranca import garantir_colunas_assinatura
-
-        cur.execute("SAVEPOINT sp_asf_cols")
-        garantir_colunas_assinatura(cur)
-        cur.execute("RELEASE SAVEPOINT sp_asf_cols")
-    except Exception:
-        _rollback_sp(cur, "sp_asf_cols")
     hoje = date.today()
     ano_sel = int(ano or hoje.year)
     if ano_sel < 2000 or ano_sel > 2100:
@@ -639,8 +306,7 @@ def painel_assinaturas(
           t.id, t.nome, t.slug, t.plano, t.tipo_negocio, t.ativo,
           COALESCE(NULLIF(tc.periodicidade, ''), 'mensal'),
           tc.dia_vencimento, tc.forma_pagamento, tc.inicio_cobranca,
-          COALESCE(p.valor_centavos, 0), COALESCE(p.nome, t.plano),
-          COALESCE(tc.efi_subscription_id, ''), COALESCE(tc.assinatura_status, '')
+          COALESCE(p.valor_centavos, 0), COALESCE(p.nome, t.plano)
         FROM tbl_tenant t
         LEFT JOIN tbl_tenant_cobranca tc ON tc.id_tenant = t.id
         LEFT JOIN tbl_plano p ON p.slug = t.plano
@@ -663,9 +329,6 @@ def painel_assinaturas(
         plano = str(row[3] or "")
         forma = (row[8] or "").strip().lower()
         prox = _proxima_cobranca_estimada(row[7])
-        efi_sub = str(row[12] or "").strip() if len(row) > 12 else ""
-        efi_st = str(row[13] or "").strip() if len(row) > 13 else ""
-        recorrencia_efi = bool(efi_sub) and efi_st != "cancelada"
         item = {
             "id_tenant": int(row[0]),
             "nome": (row[1] or "").strip() or f"Tenant #{row[0]}",
@@ -688,11 +351,6 @@ def painel_assinaturas(
             "mrr": _fmt_reais(meta["mrr_centavos"]),
             "proxima_cobranca": _fmt_data(prox),
             "proxima_cobranca_br": _fmt_data_br(prox),
-            "efi_subscription_id": efi_sub,
-            "assinatura_status": efi_st,
-            "recorrencia_efi": recorrencia_efi,
-            "pode_criar_efi": not recorrencia_efi,
-            "pode_cancelar": efi_st != "cancelada",
         }
         ativas.append(item)
 
@@ -700,43 +358,27 @@ def painel_assinaturas(
 
     mrr_total = 0
     ciclo_mes_estimado = 0
-    ativas_pagantes: list[dict] = []
-    ativas_cortesia: list[dict] = []
     for item in ativas:
-        cobrado = int(item.get("cobrado_beneficio_centavos") or 0)
-        periodo = item["periodicidade"]
-        meses = max(1, int(PERIODOS.get(periodo, PERIODOS["mensal"])["meses"]))
         if item.get("eh_fundador"):
-            cobrado = 0
-            item["cobrado_beneficio_centavos"] = 0
-            item["cobrado_beneficio"] = _fmt_reais(0)
-            item["ciclo_centavos"] = 0
-            item["ciclo"] = _fmt_reais(0)
-            item["proxima_cobranca"] = None
-            item["proxima_cobranca_br"] = "—"
-        # Cupom 100% / fundador / R$ 0 não entram no MRR nem na tabela de cima
-        eh_cortesia = cobrado <= 0
-        item["eh_cortesia"] = eh_cortesia
-        if eh_cortesia:
             item["mrr_centavos"] = 0
             item["mrr"] = _fmt_reais(0)
-            ativas_cortesia.append(item)
-            continue
-        mrr_item = int(round(cobrado / meses))
-        item["mrr_centavos"] = mrr_item
-        item["mrr"] = _fmt_reais(mrr_item)
-        item["ciclo_centavos"] = cobrado
-        item["ciclo"] = _fmt_reais(cobrado)
-        mrr_total += mrr_item
-        ciclo_mes_estimado += mrr_item
-        ativas_pagantes.append(item)
+            item["ciclo_centavos"] = 0
+            item["ciclo"] = _fmt_reais(0)
+            item["cobrado_beneficio_centavos"] = 0
+            item["cobrado_beneficio"] = _fmt_reais(0)
+            item["proxima_cobranca"] = None
+            item["proxima_cobranca_br"] = "—"
+        mrr_total += int(item["mrr_centavos"])
+        ciclo_mes_estimado += int(item["mrr_centavos"])
         plano = item["plano"]
+        periodo = item["periodicidade"]
+        meta_mrr = int(item["mrr_centavos"])
         bp = por_plano.setdefault(
             plano,
             {"plano": plano, "plano_label": item["plano_label"], "qtd": 0, "mrr_centavos": 0},
         )
         bp["qtd"] += 1
-        bp["mrr_centavos"] += mrr_item
+        bp["mrr_centavos"] += meta_mrr
 
         pp = por_periodo.setdefault(
             periodo,
@@ -748,7 +390,7 @@ def painel_assinaturas(
             },
         )
         pp["qtd"] += 1
-        pp["mrr_centavos"] += mrr_item
+        pp["mrr_centavos"] += meta_mrr
 
     for d in (por_plano, por_periodo):
         for v in d.values():
@@ -845,76 +487,105 @@ def painel_assinaturas(
             }
         )
 
-    # ── Faturamento: só pagamentos (competência = mês do vencimento) ────
+    # ── Faturamento: competência = mês do vencimento ────────────────────
+    # Faturado = emitidas no mês (pendente/vencido/pago)
+    # Pago     = dessas, as que estão pagas (mesmo mês de competência)
+    # Aberto   = pendente/vencido (todas, e também filtro do mês)
     cur.execute(
         f"""
         SELECT
           COALESCE(SUM(f.valor_centavos), 0)::bigint,
-          COUNT(*)::int
+          COUNT(*)::int,
+          COALESCE(SUM(CASE WHEN f.status = 'pago' THEN f.valor_centavos ELSE 0 END), 0)::bigint,
+          COUNT(*) FILTER (WHERE f.status = 'pago')::int,
+          COALESCE(SUM(CASE WHEN f.status IN ('pendente', 'vencido') THEN f.valor_centavos ELSE 0 END), 0)::bigint,
+          COUNT(*) FILTER (WHERE f.status IN ('pendente', 'vencido'))::int
         FROM tbl_fatura f
-        WHERE f.status = 'pago'
+        WHERE f.status IN ('pendente', 'vencido', 'pago')
           AND {_SQL_MES_COMPETENCIA} = %s
         """,
         (mes_ref,),
     )
-    row_comp = cur.fetchone() or (0, 0)
-    pago_mes_centavos = int(row_comp[0] or 0)
-    pago_mes_qtd = int(row_comp[1] or 0)
+    row_comp = cur.fetchone() or (0, 0, 0, 0, 0, 0)
+    faturado_mes_centavos = int(row_comp[0] or 0)
+    faturado_mes_qtd = int(row_comp[1] or 0)
+    pago_mes_centavos = int(row_comp[2] or 0)
+    pago_mes_qtd = int(row_comp[3] or 0)
+    aberto_mes_centavos = int(row_comp[4] or 0)
+    aberto_mes_qtd = int(row_comp[5] or 0)
 
     cur.execute(
-        f"""
+        """
+        SELECT
+          COALESCE(SUM(f.valor_centavos), 0)::bigint,
+          COUNT(*)::int
+        FROM tbl_fatura f
+        WHERE f.status IN ('pendente', 'vencido')
+        """
+    )
+    row_ab_tot = cur.fetchone() or (0, 0)
+    aberto_total_centavos = int(row_ab_tot[0] or 0)
+    aberto_total_qtd = int(row_ab_tot[1] or 0)
+
+    cur.execute(
+        """
         SELECT
           f.id, f.id_tenant, t.nome, f.referencia, f.plano_slug, f.valor_centavos,
-          f.status, f.forma_pagamento, f.vencimento_em, f.criado_em, f.pago_em,
+          f.status, f.forma_pagamento, f.vencimento_em, f.criado_em,
           COALESCE(NULLIF(f.periodicidade, ''), 'mensal'), t.tipo_negocio
         FROM tbl_fatura f
         JOIN tbl_tenant t ON t.id = f.id_tenant
-        WHERE f.status = 'pago'
-          AND {_SQL_MES_COMPETENCIA} = %s
-        ORDER BY f.pago_em DESC NULLS LAST, f.vencimento_em DESC NULLS LAST, f.id DESC
-        LIMIT 500
-        """,
-        (mes_ref,),
+        WHERE f.status IN ('pendente', 'vencido')
+        ORDER BY f.vencimento_em ASC NULLS LAST, f.id ASC
+        LIMIT 200
+        """
     )
-    emitidas_mes = []
+    em_aberto = []
     for row in cur.fetchall():
         forma = (row[7] or "").strip().lower()
-        periodo = _periodo_ok(row[11])
+        periodo = _periodo_ok(row[10])
         plano = str(row[4] or "")
-        emitidas_mes.append(
+        st = (row[6] or "").strip().lower()
+        venc = row[8]
+        no_mes = False
+        if isinstance(venc, datetime):
+            no_mes = venc.year == ano_sel and venc.month == mes_sel
+        elif isinstance(venc, date):
+            no_mes = venc.year == ano_sel and venc.month == mes_sel
+        em_aberto.append(
             {
                 "id_fatura": int(row[0]),
                 "id_tenant": int(row[1]),
                 "nome": (row[2] or "").strip() or f"Tenant #{row[1]}",
                 "referencia": row[3] or "",
                 "plano": plano,
-                "plano_label": nome_plano_comercial(plano, row[12] if len(row) > 12 else None),
+                "plano_label": nome_plano_comercial(plano, row[11] if len(row) > 11 else None),
                 "valor_centavos": int(row[5] or 0),
                 "valor": _fmt_reais(row[5]),
-                "status": "pago",
-                "status_grupo": "pago",
-                "status_label": "Pago",
+                "status": st,
+                "status_label": {"pendente": "Emitida", "vencido": "Vencida"}.get(st, st),
                 "forma_pagamento": forma,
                 "forma_label": FORMA_LABEL.get(forma, forma or "—"),
-                "vencimento_em": _fmt_data(row[8]),
-                "vencimento_br": _fmt_data_br(row[8]),
+                "vencimento_em": _fmt_data(venc),
+                "vencimento_br": _fmt_data_br(venc),
                 "criado_em": _fmt_data(row[9]),
                 "criado_br": _fmt_data_br(row[9]),
-                "pago_em": _fmt_data(row[10]),
-                "pago_br": _fmt_data_br(row[10]),
                 "periodicidade_label": PERIODO_LABEL.get(periodo, periodo),
+                "no_mes_selecionado": no_mes,
             }
         )
 
-    # Série anual: só pagos por competência
+    # Série anual (12 meses): faturado × pago por competência
     cur.execute(
         f"""
         SELECT
           {_SQL_MES_COMPETENCIA} AS mes,
-          COALESCE(SUM(f.valor_centavos), 0)::bigint AS pago,
-          COUNT(*)::int AS qtd_pago
+          COALESCE(SUM(f.valor_centavos), 0)::bigint AS faturado,
+          COALESCE(SUM(CASE WHEN f.status = 'pago' THEN f.valor_centavos ELSE 0 END), 0)::bigint AS pago,
+          COUNT(*)::int AS qtd_faturado,
+          COUNT(*) FILTER (WHERE f.status = 'pago')::int AS qtd_pago
         FROM tbl_fatura f
-        WHERE f.status = 'pago'
+        WHERE f.status IN ('pendente', 'vencido', 'pago')
           AND EXTRACT(YEAR FROM COALESCE(f.vencimento_em, f.criado_em)) = %s
         GROUP BY 1
         ORDER BY 1
@@ -927,23 +598,30 @@ def painel_assinaturas(
         if not isinstance(mdate, date):
             continue
         mapa_ano[mdate.month] = {
-            "pago_centavos": int(row[1] or 0),
-            "qtd_pago": int(row[2] or 0),
+            "faturado_centavos": int(row[1] or 0),
+            "pago_centavos": int(row[2] or 0),
+            "qtd_faturado": int(row[3] or 0),
+            "qtd_pago": int(row[4] or 0),
         }
 
     serie_ano = []
     for m in range(1, 13):
-        d = mapa_ano.get(m) or {"pago_centavos": 0, "qtd_pago": 0}
+        d = mapa_ano.get(m) or {
+            "faturado_centavos": 0,
+            "pago_centavos": 0,
+            "qtd_faturado": 0,
+            "qtd_pago": 0,
+        }
         serie_ano.append(
             {
                 "mes": m,
                 "mes_label": _MESES_CURTOS[m - 1],
                 "mes_ref": f"{ano_sel}-{m:02d}-01",
-                "faturado_centavos": d["pago_centavos"],
-                "faturado": _fmt_reais(d["pago_centavos"]),
+                "faturado_centavos": d["faturado_centavos"],
+                "faturado": _fmt_reais(d["faturado_centavos"]),
                 "pago_centavos": d["pago_centavos"],
                 "pago": _fmt_reais(d["pago_centavos"]),
-                "qtd_faturado": d["qtd_pago"],
+                "qtd_faturado": d["qtd_faturado"],
                 "qtd_pago": d["qtd_pago"],
             }
         )
@@ -985,255 +663,12 @@ def painel_assinaturas(
         )
 
     _anexar_lembretes(cur, em_atraso)
-    _anexar_lembretes(cur, emitidas_mes)
+    _anexar_lembretes(cur, em_aberto)
 
-    # ── Cancelados no mês (planos + cobranças) ──────────────────────────
-    planos_cancelados_mes: list[dict] = []
-    cobrancas_canceladas_mes: list[dict] = []
-    try:
-        cur.execute("SAVEPOINT sp_asf_cancel")
-        cur.execute(
-            """
-            SELECT t.id,
-                   COALESCE(NULLIF(t.nome_fantasia, ''), NULLIF(t.nome, ''), ''),
-                   tc.plano_slug, tc.cancelado_em, tc.efi_subscription_id, t.tipo_negocio,
-                   t.plano
-            FROM tbl_tenant_cobranca tc
-            JOIN tbl_tenant t ON t.id = tc.id_tenant
-            WHERE tc.assinatura_status = 'cancelada'
-              AND tc.cancelado_em IS NOT NULL
-              AND date_trunc('month', tc.cancelado_em)::date = %s
-            ORDER BY tc.cancelado_em DESC
-            LIMIT 200
-            """,
-            (mes_ref,),
-        )
-        for row in cur.fetchall():
-            planos_cancelados_mes.append(
-                {
-                    "tipo": "plano",
-                    "id_tenant": int(row[0]),
-                    "nome": (row[1] or "").strip() or f"Tenant #{row[0]}",
-                    "plano": str(row[2] or row[6] or ""),
-                    "plano_label": nome_plano_comercial(row[2] or row[6], row[5]),
-                    "cancelado_em": _fmt_data(row[3]),
-                    "cancelado_br": _fmt_data_br(row[3]),
-                    "efi": "Sim" if row[4] else "Não",
-                    "referencia": "",
-                    "valor_centavos": 0,
-                    "valor": "—",
-                    "status_label": "Plano cancelado",
-                }
-            )
-        cur.execute(
-            """
-            SELECT
-              f.id, f.id_tenant, t.nome, f.referencia, f.plano_slug, f.valor_centavos,
-              f.status, f.forma_pagamento, f.atualizado_em, f.criado_em, t.tipo_negocio
-            FROM tbl_fatura f
-            JOIN tbl_tenant t ON t.id = f.id_tenant
-            WHERE f.status = 'cancelado'
-              AND date_trunc('month', COALESCE(f.atualizado_em, f.criado_em))::date = %s
-            ORDER BY COALESCE(f.atualizado_em, f.criado_em) DESC NULLS LAST, f.id DESC
-            LIMIT 300
-            """,
-            (mes_ref,),
-        )
-        for row in cur.fetchall():
-            forma = (row[7] or "").strip().lower()
-            cobrancas_canceladas_mes.append(
-                {
-                    "tipo": "cobranca",
-                    "id_fatura": int(row[0]),
-                    "id_tenant": int(row[1]),
-                    "nome": (row[2] or "").strip() or f"Tenant #{row[1]}",
-                    "referencia": row[3] or "",
-                    "plano": str(row[4] or ""),
-                    "plano_label": nome_plano_comercial(row[4], row[10]),
-                    "valor_centavos": int(row[5] or 0),
-                    "valor": _fmt_reais(row[5]),
-                    "status": "cancelado",
-                    "status_label": "Cobrança cancelada",
-                    "forma_label": FORMA_LABEL.get(forma, forma or "—"),
-                    "cancelado_em": _fmt_data(row[8] or row[9]),
-                    "cancelado_br": _fmt_data_br(row[8] or row[9]),
-                    "efi": "—",
-                }
-            )
-        cur.execute("RELEASE SAVEPOINT sp_asf_cancel")
-    except Exception:
-        _rollback_sp(cur, "sp_asf_cancel")
-        planos_cancelados_mes = []
-        cobrancas_canceladas_mes = []
-    cancelados_valor = sum(int(x["valor_centavos"]) for x in cobrancas_canceladas_mes)
-
-    # ── Bloqueados (MED / pago contestado na Efí) ───────────────────────
-    # Sync chama API externa: não usar SAVEPOINT em volta (DDL + rollback apagava colunas).
-    sync_med: dict[str, Any] = {
-        "ok": False,
-        "message": "não sincronizado",
-        "atualizados": 0,
-        "abertos": 0,
-        "infracoes_abertas": [],
-        "bloqueio_med_centavos": 0,
-        "bloqueio_total_centavos": 0,
-        "saldo_centavos": 0,
-    }
-    try:
-        from sistema.financeiro.med_bloqueios import garantir_colunas_med_fatura, sincronizar_bloqueios_med
-
-        garantir_colunas_med_fatura(cur)
-        sync_med = sincronizar_bloqueios_med(cur, dias=180) or sync_med
-    except Exception as e:
-        sync_med = {
-            **sync_med,
-            "ok": False,
-            "message": str(e),
-            "atualizados": 0,
-            "abertos": 0,
-            "infracoes_abertas": [],
-        }
-
-    bloqueados: list[dict] = []
-    try:
-        from sistema.financeiro.med_bloqueios import listar_faturas_bloqueadas, rotulo_med_status
-
-        vistos_med: set[str] = set()
-        vistos_fat: set[int] = set()
-        for row in listar_faturas_bloqueadas(cur):
-            forma = (row[7] or "").strip().lower()
-            med_st = str(row[14] or "").strip().upper()
-            med_id = str(row[13] or "").strip()
-            if med_id:
-                vistos_med.add(med_id)
-            vistos_fat.add(int(row[0]))
-            bloqueados.append(
-                {
-                    "id_fatura": int(row[0]),
-                    "id_tenant": int(row[1]),
-                    "nome": (row[2] or "").strip() or f"Tenant #{row[1]}",
-                    "referencia": row[3] or "",
-                    "plano": str(row[4] or ""),
-                    "plano_label": nome_plano_comercial(row[4], row[17]),
-                    "valor_centavos": int(row[5] or 0),
-                    "valor": _fmt_reais(row[5]),
-                    "status": (row[6] or "").strip().lower(),
-                    "status_label": "Bloqueado",
-                    "status_grupo": "bloqueado",
-                    "forma_pagamento": forma,
-                    "forma_label": FORMA_LABEL.get(forma, forma or "—"),
-                    "vencimento_br": _fmt_data_br(row[8]),
-                    "pago_br": _fmt_data_br(row[9]),
-                    "criado_br": _fmt_data_br(row[10]),
-                    "efi_txid": row[11] or "",
-                    "efi_e2e": row[12] or "",
-                    "med_id": med_id,
-                    "protocolo": "",
-                    "med_status": med_st,
-                    "med_status_label": rotulo_med_status(med_st),
-                    "med_razao": (row[15] or "").strip() or "—",
-                    "med_atualizado_br": _fmt_data_br(row[16]),
-                    "vinculado": True,
-                    "origem": "fatura",
-                }
-            )
-
-        # MEDs abertos na Efí sem fatura local (ou ainda não sincronizados na tbl)
-        for med in sync_med.get("infracoes_abertas") or []:
-            mid = str(med.get("med_id") or "").strip()
-            fid = med.get("id_fatura")
-            if mid and mid in vistos_med:
-                continue
-            if fid and int(fid) in vistos_fat:
-                continue
-            tid = med.get("id_tenant")
-            nome = "Sem vínculo no DropNexo"
-            plano_label = "—"
-            if tid:
-                cur.execute(
-                    "SELECT nome, plano, tipo_negocio FROM tbl_tenant WHERE id = %s",
-                    (int(tid),),
-                )
-                tr = cur.fetchone()
-                if tr:
-                    nome = (tr[0] or "").strip() or f"Tenant #{tid}"
-                    plano_label = nome_plano_comercial(tr[1], tr[2])
-            protocolo = str(med.get("protocolo") or "").strip()
-            bloqueados.append(
-                {
-                    "id_fatura": int(fid) if fid else None,
-                    "id_tenant": int(tid) if tid else None,
-                    "nome": nome,
-                    "referencia": f"MED {protocolo}" if protocolo else (mid[:12] or "MED"),
-                    "plano": "",
-                    "plano_label": plano_label,
-                    "valor_centavos": int(med.get("valor_centavos") or 0),
-                    "valor": _fmt_reais(med.get("valor_centavos")),
-                    "status": "bloqueado",
-                    "status_label": "Bloqueado",
-                    "status_grupo": "bloqueado",
-                    "forma_pagamento": "pix",
-                    "forma_label": "Pix",
-                    "vencimento_br": "—",
-                    "pago_br": med.get("data_tx_br") or "—",
-                    "criado_br": med.get("data_tx_br") or "—",
-                    "efi_txid": med.get("efi_txid") or "",
-                    "efi_e2e": med.get("efi_e2e") or "",
-                    "med_id": mid,
-                    "protocolo": protocolo,
-                    "med_status": med.get("med_status") or "",
-                    "med_status_label": med.get("med_status_label") or rotulo_med_status(med.get("med_status")),
-                    "med_razao": med.get("med_razao") or "MED Pix",
-                    "med_atualizado_br": med.get("data_tx_br") or "—",
-                    "vinculado": bool(med.get("vinculado")),
-                    "origem": "efi_med",
-                }
-            )
-    except Exception as e:
-        # Mantém o que veio da Efí mesmo se a query local falhar
-        if not bloqueados:
-            for med in sync_med.get("infracoes_abertas") or []:
-                bloqueados.append(
-                    {
-                        "id_fatura": None,
-                        "id_tenant": None,
-                        "nome": "Sem vínculo no DropNexo",
-                        "referencia": f"MED {med.get('protocolo') or med.get('med_id') or ''}".strip(),
-                        "plano_label": "—",
-                        "valor_centavos": int(med.get("valor_centavos") or 0),
-                        "valor": _fmt_reais(med.get("valor_centavos")),
-                        "status": "bloqueado",
-                        "status_label": "Bloqueado",
-                        "status_grupo": "bloqueado",
-                        "forma_label": "Pix",
-                        "pago_br": med.get("data_tx_br") or "—",
-                        "med_id": med.get("med_id") or "",
-                        "protocolo": str(med.get("protocolo") or ""),
-                        "med_status": med.get("med_status") or "",
-                        "med_status_label": med.get("med_status_label") or "Bloqueado",
-                        "med_razao": med.get("med_razao") or "MED Pix",
-                        "med_atualizado_br": med.get("data_tx_br") or "—",
-                        "vinculado": False,
-                        "origem": "efi_med",
-                    }
-                )
-        sync_med["message"] = (
-            (sync_med.get("message") or "") + f" | lista local: {e}"
-        ).strip(" |")
-
-    valor_bloq = sum(int(x["valor_centavos"]) for x in bloqueados)
-    # Preferir total da Efí (saldo bloqueado) quando disponível
-    valor_efi = int(sync_med.get("bloqueio_total_centavos") or 0)
-    if valor_efi > valor_bloq:
-        valor_bloq = valor_efi
-
-    pago_ano_centavos = sum(x["pago_centavos"] for x in serie_ano)
     return {
         "ativas": {
             "resumo": {
-                "qtd": len(ativas_pagantes),
-                "qtd_cortesia": len(ativas_cortesia),
-                "qtd_total": len(ativas_pagantes) + len(ativas_cortesia),
+                "qtd": len(ativas),
                 "mrr_centavos": mrr_total,
                 "mrr": _fmt_reais(mrr_total),
                 "arr_centavos": mrr_total * 12,
@@ -1243,8 +678,7 @@ def painel_assinaturas(
                 "por_plano": list(por_plano.values()),
                 "por_periodo": list(por_periodo.values()),
             },
-            "itens": ativas_pagantes,
-            "cortesia": ativas_cortesia,
+            "itens": ativas,
         },
         "inadimplencia": {
             "resumo": {
@@ -1264,54 +698,28 @@ def painel_assinaturas(
                 "mes_label": f"{mes_sel:02d}/{ano_sel}",
             },
             "resumo": {
+                "faturado_mes_centavos": faturado_mes_centavos,
+                "faturado_mes": _fmt_reais(faturado_mes_centavos),
+                "faturado_mes_qtd": faturado_mes_qtd,
                 "pago_mes_centavos": pago_mes_centavos,
                 "pago_mes": _fmt_reais(pago_mes_centavos),
                 "pago_mes_qtd": pago_mes_qtd,
-                "ticket_medio_centavos": int(round(pago_mes_centavos / pago_mes_qtd)) if pago_mes_qtd else 0,
-                "ticket_medio": _fmt_reais(
-                    int(round(pago_mes_centavos / pago_mes_qtd)) if pago_mes_qtd else 0
-                ),
-                "pago_ano_centavos": pago_ano_centavos,
-                "pago_ano": _fmt_reais(pago_ano_centavos),
+                "aberto_mes_centavos": aberto_mes_centavos,
+                "aberto_mes": _fmt_reais(aberto_mes_centavos),
+                "aberto_mes_qtd": aberto_mes_qtd,
+                "aberto_total_centavos": aberto_total_centavos,
+                "aberto_total": _fmt_reais(aberto_total_centavos),
+                "aberto_total_qtd": aberto_total_qtd,
             },
-            "emitidas_mes": emitidas_mes,
+            "em_aberto": em_aberto,
             "serie_ano": {
                 "ano": ano_sel,
                 "meses": serie_ano,
-                "faturado_ano_centavos": pago_ano_centavos,
-                "faturado_ano": _fmt_reais(pago_ano_centavos),
-                "pago_ano_centavos": pago_ano_centavos,
-                "pago_ano": _fmt_reais(pago_ano_centavos),
+                "faturado_ano_centavos": sum(x["faturado_centavos"] for x in serie_ano),
+                "faturado_ano": _fmt_reais(sum(x["faturado_centavos"] for x in serie_ano)),
+                "pago_ano_centavos": sum(x["pago_centavos"] for x in serie_ano),
+                "pago_ano": _fmt_reais(sum(x["pago_centavos"] for x in serie_ano)),
             },
             "pagos_recentes": pagos_recentes,
-        },
-        "cancelados": {
-            "filtros": {
-                "ano": ano_sel,
-                "mes": mes_sel,
-                "mes_label": f"{mes_sel:02d}/{ano_sel}",
-            },
-            "resumo": {
-                "qtd_planos": len(planos_cancelados_mes),
-                "qtd_cobrancas": len(cobrancas_canceladas_mes),
-                "valor_cobrancas_centavos": cancelados_valor,
-                "valor_cobrancas": _fmt_reais(cancelados_valor),
-            },
-            "planos": planos_cancelados_mes,
-            "cobrancas": cobrancas_canceladas_mes,
-        },
-        "conciliacao": _montar_conciliacao(cur, ano_sel, mes_sel),
-        "nota_fiscal": _montar_nota_fiscal(cur, ano_sel, mes_sel),
-        "bloqueados": {
-            "resumo": {
-                "qtd": len(bloqueados),
-                "valor_centavos": valor_bloq,
-                "valor": _fmt_reais(valor_bloq),
-                "saldo_efi": _fmt_reais(sync_med.get("saldo_centavos")),
-                "bloqueio_med_efi": _fmt_reais(sync_med.get("bloqueio_med_centavos")),
-                "bloqueio_total_efi": _fmt_reais(sync_med.get("bloqueio_total_centavos")),
-            },
-            "itens": bloqueados,
-            "sync": sync_med,
         },
     }
