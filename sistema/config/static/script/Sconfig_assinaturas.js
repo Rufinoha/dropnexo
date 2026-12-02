@@ -244,6 +244,9 @@
               ? `<div class="Asf_Muted">Efí recorrente</div>`
               : `<div class="Asf_Muted">Cartão</div>`
             : "";
+        const motivo = !enviada && a.motivo_nao_emitida
+          ? `<div class="Asf_Muted Asf_MotivoCob">${esc(a.motivo_nao_emitida)}</div>`
+          : "";
         return `<tr>
           <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)}${a.slug ? " · " + esc(a.slug) : ""}</div></td>
           <td>${esc(a.plano_label)}${a.periodicidade_label ? `<div class="Asf_Muted">${esc(a.periodicidade_label)}</div>` : ""}</td>
@@ -251,7 +254,7 @@
           <td>${esc(a.forma_label || "—")}${formaExtra}</td>
           <td><strong>${esc(a.valor_plano || "—")}</strong></td>
           <td>${esc(a.cupom_validade || "—")}</td>
-          <td><span class="Asf_Badge ${envCls}">${esc(envLabel)}</span></td>
+          <td><span class="Asf_Badge ${envCls}">${esc(envLabel)}</span>${motivo}</td>
           <td>${esc(a.valor_cobrado || "—")}</td>
           <td>${esc(a.vencimento_br || "—")}</td>
           <td><span class="Asf_Badge ${stCls}">${esc(a.status_label || "—")}</span></td>

@@ -198,6 +198,13 @@
 
 .Asf_Tabela--compact { min-width: 360px; }
 .Asf_Tabela--cobrancas { min-width: 1180px; }
+.Asf_MotivoCob {
+  margin-top: 4px;
+  max-width: 280px;
+  white-space: normal;
+  line-height: 1.35;
+  font-size: 0.78rem;
+}
 
 .Asf_Badge {
   display: inline-block;

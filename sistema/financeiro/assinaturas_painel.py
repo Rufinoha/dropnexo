@@ -146,6 +146,121 @@ def _score_fatura_mes(row: tuple, ref_prefix: str) -> tuple:
     return (score, fid)
 
 
+def _parse_iso_date(v) -> date | None:
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    s = str(v)[:10]
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def _adicionar_meses(d: date, meses: int) -> date:
+    y = d.year + (d.month - 1 + meses) // 12
+    m = (d.month - 1 + meses) % 12 + 1
+    dia = min(d.day, 28)
+    try:
+        return date(y, m, dia)
+    except ValueError:
+        return date(y, m, 28)
+
+
+def _motivo_nao_emitida(
+    a: dict,
+    *,
+    ano: int,
+    mes: int,
+    cobertura: dict | None,
+) -> str:
+    """Explica por que ainda não há fatura do mês para um plano pagante."""
+    hoje = date.today()
+    try:
+        mes_ini = date(ano, mes, 1)
+    except ValueError:
+        return "Mês inválido."
+    if mes == 12:
+        mes_fim = date(ano + 1, 1, 1)
+    else:
+        mes_fim = date(ano, mes + 1, 1)
+
+    inicio = _parse_iso_date(a.get("inicio_cobranca"))
+    if inicio and inicio >= mes_fim:
+        return f"Adesão em {_fmt_data_br(inicio)} — depois deste mês."
+
+    if cobertura:
+        fim_cob = cobertura.get("cobertura_ate")
+        if isinstance(fim_cob, date) and fim_cob > mes_ini:
+            # ciclo anterior ainda cobre o mês selecionado
+            if fim_cob >= mes_fim or (mes_ini < fim_cob):
+                ref = cobertura.get("referencia") or "ciclo anterior"
+                return (
+                    f"Ciclo {ref} ainda vigente até {_fmt_data_br(fim_cob)} "
+                    f"({cobertura.get('meses') or '?'} mes(es))."
+                )
+
+    forma = (a.get("forma_pagamento") or "").strip().lower()
+    dia = a.get("dia_vencimento")
+    try:
+        dia_i = int(dia) if dia not in (None, "") else None
+    except (TypeError, ValueError):
+        dia_i = None
+    if dia_i:
+        dia_i = max(1, min(28, dia_i))
+
+    mes_atual = hoje.year == ano and hoje.month == mes
+    mes_futuro = (ano, mes) > (hoje.year, hoje.month)
+
+    if mes_futuro:
+        if dia_i:
+            return f"Mês futuro — cobrança prevista no dia {dia_i}."
+        return "Mês futuro — cobrança ainda não deve ter sido emitida."
+
+    if not forma:
+        return "Forma de pagamento não configurada no tenant."
+
+    if forma in ("cartao", "credit_card"):
+        if a.get("recorrencia_efi"):
+            if mes_atual and dia_i and hoje.day < dia_i:
+                return (
+                    f"Cartão Efí recorrente — cobrança automática no dia {dia_i} "
+                    f"(ainda não chegou)."
+                )
+            if mes_atual and dia_i and hoje.day >= dia_i:
+                return (
+                    f"Cartão Efí recorrente — vencimento dia {dia_i} já passou; "
+                    "fatura local ainda não chegou (webhook/sync)."
+                )
+            return (
+                "Cartão Efí recorrente — sem fatura local neste mês "
+                "(verifique cobrança na Efí / sync)."
+            )
+        return "Cartão sem assinatura Efí vinculada — renovação automática indisponível."
+
+    # Pix / boleto: job emite no dia_vencimento se não houver subscription Efí
+    if a.get("recorrencia_efi"):
+        if mes_atual and dia_i and hoje.day < dia_i:
+            return f"Assinatura Efí — ciclo previsto no dia {dia_i}."
+        return "Assinatura Efí — sem fatura local neste mês (verifique na Efí / sync)."
+
+    if mes_atual and dia_i and hoje.day < dia_i:
+        return f"Aguardando dia de vencimento ({dia_i}) para emitir renovação."
+
+    if mes_atual and dia_i and hoje.day == dia_i:
+        return f"Dia de vencimento ({dia_i}) — job de renovação ainda não gerou a fatura."
+
+    if dia_i:
+        return (
+            f"Renovação do dia {dia_i} não gerou fatura neste mês "
+            "(job não rodou, falha ou já coberto)."
+        )
+    return "Sem fatura neste mês e sem dia de vencimento configurado."
+
+
 def _montar_cobrancas_mes(
     cur,
     ativas: list[dict],
@@ -153,10 +268,23 @@ def _montar_cobrancas_mes(
     ano: int,
     mes: int,
 ) -> dict[str, Any]:
-    """Planos ativos × cobrança emitida no mês (tbl_fatura / Efí)."""
+    """Planos ativos pagantes (sem vitalício) × cobrança do mês."""
+    # Só quem paga de fato — fora cortesia / fundador / cupom vitalício
+    base = []
+    for a in ativas:
+        if a.get("eh_cortesia") or a.get("eh_fundador"):
+            continue
+        if int(a.get("cobrado_beneficio_centavos") or a.get("ciclo_centavos") or 0) <= 0:
+            continue
+        prazo = str(a.get("beneficio_prazo") or "").strip().lower()
+        if prazo == "vitalício" or prazo == "vitalicio":
+            continue
+        base.append(a)
+
     ref_prefix = f"{ano:04d}-{mes:02d}"
-    ids = [int(a["id_tenant"]) for a in ativas]
+    ids = [int(a["id_tenant"]) for a in base]
     por_tenant: dict[int, tuple] = {}
+    cobertura_por_tenant: dict[int, dict] = {}
     if ids:
         try:
             cur.execute("SAVEPOINT sp_asf_cobrancas")
@@ -194,10 +322,35 @@ def _montar_cobrancas_mes(
                     atual, ref_prefix
                 ):
                     por_tenant[tid] = row
+
+            # última paga → cobertura do ciclo (semestral/anual)
+            cur.execute(
+                """
+                SELECT DISTINCT ON (f.id_tenant)
+                  f.id_tenant, f.referencia, COALESCE(f.meses_cobertos, 1),
+                  COALESCE(f.pago_em, f.criado_em)::date
+                FROM tbl_fatura f
+                WHERE f.id_tenant = ANY(%s)
+                  AND f.status = 'pago'
+                ORDER BY f.id_tenant, COALESCE(f.pago_em, f.criado_em) DESC NULLS LAST, f.id DESC
+                """,
+                (ids,),
+            )
+            for row in cur.fetchall():
+                base_dt = row[3]
+                meses_c = max(1, int(row[2] or 1))
+                if not base_dt:
+                    continue
+                cobertura_por_tenant[int(row[0])] = {
+                    "referencia": row[1] or "",
+                    "meses": meses_c,
+                    "cobertura_ate": _adicionar_meses(base_dt, meses_c),
+                }
             cur.execute("RELEASE SAVEPOINT sp_asf_cobrancas")
         except Exception:
             _rollback_sp(cur, "sp_asf_cobrancas")
             por_tenant = {}
+            cobertura_por_tenant = {}
 
     itens: list[dict] = []
     qtd_enviadas = 0
@@ -207,10 +360,9 @@ def _montar_cobrancas_mes(
     valor_cobrado = 0
     valor_pago = 0
 
-    for a in ativas:
+    for a in base:
         tid = int(a["id_tenant"])
         row = por_tenant.get(tid)
-        cortesia = bool(a.get("eh_cortesia") or a.get("eh_fundador"))
         esperado = int(a.get("cobrado_beneficio_centavos") or a.get("ciclo_centavos") or 0)
         cupom_txt = a.get("beneficio") or "—"
         prazo = a.get("beneficio_prazo") or "—"
@@ -229,6 +381,7 @@ def _montar_cobrancas_mes(
             "plano_label": a.get("plano_label") or a.get("plano") or "—",
             "inicio_cobranca": a.get("inicio_cobranca"),
             "inicio_cobranca_br": a.get("inicio_cobranca_br") or "—",
+            "dia_vencimento": a.get("dia_vencimento"),
             "forma_pagamento": a.get("forma_pagamento") or "",
             "forma_label": a.get("forma_label") or "—",
             "valor_plano_centavos": esperado,
@@ -236,13 +389,13 @@ def _montar_cobrancas_mes(
             "cupom_validade": cupom_validade,
             "beneficio": cupom_txt,
             "beneficio_prazo": prazo,
-            "eh_cortesia": cortesia,
             "recorrencia_efi": bool(a.get("recorrencia_efi")),
             "efi_subscription_id": a.get("efi_subscription_id") or "",
             "periodicidade": a.get("periodicidade") or "mensal",
             "periodicidade_label": a.get("periodicidade_label") or "",
             "cobranca_enviada": False,
             "cobranca_enviada_label": "Não",
+            "motivo_nao_emitida": "",
             "id_fatura": None,
             "referencia": "",
             "valor_cobrado_centavos": None,
@@ -266,6 +419,7 @@ def _montar_cobrancas_mes(
                 {
                     "cobranca_enviada": True,
                     "cobranca_enviada_label": "Sim",
+                    "motivo_nao_emitida": "",
                     "id_fatura": int(row[1]),
                     "referencia": str(row[2] or ""),
                     "valor_cobrado_centavos": valor,
@@ -292,17 +446,13 @@ def _montar_cobrancas_mes(
             elif status in ("pendente", "vencido", "bloqueado"):
                 qtd_pendentes += 1
         else:
-            if cortesia and esperado <= 0:
-                item["cobranca_enviada_label"] = "N/A"
-                item["status_label"] = "Cortesia"
-                item["status_grupo"] = "cortesia"
-            else:
-                qtd_sem += 1
-                # Cartão recorrente Efí: ainda sem fatura local neste mês
-                if item["forma_pagamento"] in ("cartao", "credit_card") and item["recorrencia_efi"]:
-                    item["status_label"] = "Aguardando ciclo"
-                else:
-                    item["status_label"] = "Não emitida"
+            qtd_sem += 1
+            motivo = _motivo_nao_emitida(
+                a, ano=ano, mes=mes, cobertura=cobertura_por_tenant.get(tid)
+            )
+            item["motivo_nao_emitida"] = motivo
+            item["status_label"] = "Não emitida"
+            item["status_grupo"] = "nao_emitida"
 
         itens.append(item)
 
@@ -1446,7 +1596,7 @@ def painel_assinaturas(
     pago_ano_centavos = sum(x["pago_centavos"] for x in serie_ano)
     cobrancas_mes = _montar_cobrancas_mes(
         cur,
-        ativas_pagantes + ativas_cortesia,
+        ativas_pagantes,
         ano=ano_sel,
         mes=mes_sel,
     )
