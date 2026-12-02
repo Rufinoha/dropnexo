@@ -3,10 +3,15 @@
 
   const cfg = JSON.parse(document.getElementById("asf_cfg")?.textContent || "{}");
   let cache = null;
-  let tabAtual = "ativas";
+  let tabAtual = "faturamento";
   const hoje = new Date();
   let filtroMes = hoje.getMonth() + 1;
   let filtroAno = hoje.getFullYear();
+  let filtroAtivasBusca = "";
+  let filtroFatBusca = "";
+  let filtroNfBusca = "";
+  let filtroNfStatus = "sem";
+  let nfUploadAlvo = null;
 
   function el(id) {
     return document.getElementById(id);
@@ -28,7 +33,7 @@
   }
 
   function setTab(tab) {
-    tabAtual = tab || "ativas";
+    tabAtual = tab || "faturamento";
     document.querySelectorAll(".Asf_Tab").forEach((btn) => {
       const on = btn.getAttribute("data-tab") === tabAtual;
       btn.classList.toggle("is-active", on);
@@ -39,6 +44,32 @@
       pane.classList.toggle("is-active", on);
       pane.hidden = !on;
     });
+  }
+
+  function linhaAtivaHtml(a) {
+    const benef =
+      a.beneficio && a.beneficio !== "—"
+        ? `<div>${esc(a.beneficio)}</div>${
+            a.beneficio_prazo && a.beneficio_prazo !== "—"
+              ? `<div class="Asf_Muted">${esc(a.beneficio_prazo)}</div>`
+              : ""
+          }`
+        : "—";
+    const valor = a.cobrado_beneficio || a.ciclo || "—";
+    const efiTag = a.recorrencia_efi
+      ? `<div class="Asf_Muted">Efí · recorrente</div>`
+      : `<div class="Asf_Muted">Sem Efí (legado)</div>`;
+    return `<tr>
+        <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)} · ${esc(a.slug || "—")}</div>${efiTag}</td>
+        <td>${esc(a.plano_label)}</td>
+        <td>${esc(a.periodicidade_label)}</td>
+        <td>${esc(a.forma_label)}</td>
+        <td><strong>${esc(valor)}</strong></td>
+        <td>${benef}</td>
+        <td>${esc(a.inicio_cobranca_br || "—")}</td>
+        <td>${esc(a.proxima_cobranca_br || "—")}</td>
+        <td class="Asf_ColAcoes">${btnMenuAtiva(a)}</td>
+      </tr>`;
   }
 
   function kpisHtml(items) {
@@ -54,67 +85,147 @@
     return `<tr><td colspan="${cols}" class="Asf_Empty">${esc(msg)}</td></tr>`;
   }
 
-  function btnMenu(a) {
+  function btnMenuFatura(a) {
     const pista = a.lembrete_rotulo
       ? `<div class="Asf_Muted">${esc(a.lembrete_rotulo)}</div>`
       : "";
-    return `<div class="Asf_Acoes"><button type="button" class="Asf_MenuBtn" data-asf-menu="1" aria-label="Ações da cobrança" aria-haspopup="menu" data-id="${esc(a.id_fatura)}" data-tenant="${esc(a.id_tenant)}" data-nome="${esc(a.nome)}" data-ref="${esc(a.referencia || a.id_fatura)}" data-valor="${esc(a.valor)}"><i></i><i></i><i></i></button>${pista}</div>`;
+    const grupo = String(a.status_grupo || a.status || "").toLowerCase();
+    return `<div class="Asf_Acoes"><button type="button" class="Asf_MenuBtn" data-asf-menu="1" aria-label="Ações da cobrança" aria-haspopup="menu" title="Ações" data-id="${esc(a.id_fatura)}" data-tenant="${esc(a.id_tenant)}" data-nome="${esc(a.nome)}" data-ref="${esc(a.referencia || a.id_fatura)}" data-valor="${esc(a.valor)}" data-status-grupo="${esc(grupo)}">⋮</button>${pista}</div>`;
+  }
+
+  function btnMenuAtiva(a) {
+    const efi = a.recorrencia_efi ? "1" : "0";
+    const criar = a.pode_criar_efi ? "1" : "0";
+    const cancelar = a.pode_cancelar !== false ? "1" : "0";
+    return `<div class="Asf_Acoes"><button type="button" class="Asf_MenuBtn" data-asf-menu-ativa="1" aria-label="Ações da assinatura" aria-haspopup="menu" title="Ações" data-tenant="${esc(a.id_tenant)}" data-nome="${esc(a.nome)}" data-slug="${esc(a.slug || "")}" data-efi="${efi}" data-criar-efi="${criar}" data-cancelar="${cancelar}">⋮</button></div>`;
+  }
+
+  function badgeStatus(a) {
+    const grupo = String(a.status_grupo || "").toLowerCase();
+    const st = String(a.status || "").toLowerCase();
+    let cls = "is-pendente";
+    if (grupo === "pago" || st === "pago") cls = "is-pago";
+    else if (grupo === "bloqueado" || st === "bloqueado") cls = "is-bloqueado";
+    else if (grupo === "cancelado" || st === "cancelado") cls = "is-cancelado";
+    else if (st === "vencido") cls = "is-vencido";
+    return `<span class="Asf_Badge ${cls}">${esc(a.status_label || a.status || "—")}</span>`;
   }
 
   function preencherAnos() {
-    const sel = el("asf_ano");
-    if (!sel || sel.options.length) return;
     const y0 = hoje.getFullYear();
-    for (let y = y0 + 1; y >= y0 - 5; y--) {
-      const opt = document.createElement("option");
-      opt.value = String(y);
-      opt.textContent = String(y);
-      sel.appendChild(opt);
-    }
-    sel.value = String(filtroAno);
-    const mes = el("asf_mes");
-    if (mes) mes.value = String(filtroMes);
+    ["asf_ano", "asf_ano_cx", "asf_ano_nf", "asf_ano_cancel"].forEach((id) => {
+      const sel = el(id);
+      if (!sel || sel.options.length) return;
+      for (let y = y0 + 1; y >= y0 - 5; y--) {
+        const opt = document.createElement("option");
+        opt.value = String(y);
+        opt.textContent = String(y);
+        sel.appendChild(opt);
+      }
+      sel.value = String(filtroAno);
+    });
+    ["asf_mes", "asf_mes_cx", "asf_mes_nf", "asf_mes_cancel"].forEach((id) => {
+      const mes = el(id);
+      if (mes) mes.value = String(filtroMes);
+    });
+  }
+
+  function syncFiltroSelects() {
+    ["asf_mes", "asf_mes_cx", "asf_mes_nf", "asf_mes_cancel"].forEach((id) => {
+      const n = el(id);
+      if (n) n.value = String(filtroMes);
+    });
+    ["asf_ano", "asf_ano_cx", "asf_ano_nf", "asf_ano_cancel"].forEach((id) => {
+      const n = el(id);
+      if (n) n.value = String(filtroAno);
+    });
   }
 
   function lerFiltros() {
-    filtroMes = parseInt(el("asf_mes")?.value || filtroMes, 10) || filtroMes;
-    filtroAno = parseInt(el("asf_ano")?.value || filtroAno, 10) || filtroAno;
+    let mesSrc = el("asf_mes")?.value || el("asf_mes_cx")?.value || el("asf_mes_nf")?.value;
+    let anoSrc = el("asf_ano")?.value || el("asf_ano_cx")?.value || el("asf_ano_nf")?.value;
+    if (tabAtual === "conciliacao") {
+      mesSrc = el("asf_mes_cx")?.value || mesSrc;
+      anoSrc = el("asf_ano_cx")?.value || anoSrc;
+    } else if (tabAtual === "nota-fiscal") {
+      mesSrc = el("asf_mes_nf")?.value || mesSrc;
+      anoSrc = el("asf_ano_nf")?.value || anoSrc;
+    } else if (tabAtual === "faturamento") {
+      mesSrc = el("asf_mes")?.value || mesSrc;
+      anoSrc = el("asf_ano")?.value || anoSrc;
+    } else if (tabAtual === "cancelados") {
+      mesSrc = el("asf_mes_cancel")?.value || mesSrc;
+      anoSrc = el("asf_ano_cancel")?.value || anoSrc;
+    }
+    filtroMes = parseInt(mesSrc || filtroMes, 10) || filtroMes;
+    filtroAno = parseInt(anoSrc || filtroAno, 10) || filtroAno;
+    syncFiltroSelects();
+    filtroAtivasBusca = (el("asf_ativas_busca")?.value || "").trim().toLowerCase();
+    filtroFatBusca = (el("asf_fat_busca")?.value || "").trim().toLowerCase();
+    filtroNfBusca = (el("asf_nf_busca")?.value || "").trim().toLowerCase();
+    filtroNfStatus = (el("asf_nf_status")?.value || "").trim().toLowerCase();
+  }
+
+  function matchBusca(item, q) {
+    if (!q) return true;
+    const nome = String(item.nome || "").toLowerCase();
+    const slug = String(item.slug || "").toLowerCase();
+    const id = String(item.id_tenant || "");
+    return nome.includes(q) || slug.includes(q) || id === q;
   }
 
   function renderAtivas(data) {
     const r = data?.resumo || {};
-    el("asf_ativas_kpis").innerHTML = kpisHtml([
-      { label: "Assinantes", value: String(r.qtd ?? 0) },
-      { label: "MRR (provisão)", value: r.mrr || "R$ 0,00", cls: "is-ok" },
-      { label: "ARR", value: r.arr || "R$ 0,00" },
-      { label: "Provisão / mês", value: r.provisao_mensal || "R$ 0,00" },
-    ]);
-    const itens = data?.itens || [];
-    el("asf_ativas_hint").textContent = itens.length
-      ? `${itens.length} tenant(s) em plano pago`
-      : "Nenhum assinante pago ativo";
-    const tb = el("asf_ativas_tbody");
-    if (!itens.length) {
-      tb.innerHTML = emptyRow(11, "Nenhum tenant com plano pago ativo.");
-      return;
+    const boxKpi = el("asf_ativas_kpis");
+    if (boxKpi) {
+      boxKpi.innerHTML = kpisHtml([
+        { label: "Pagantes (MRR)", value: String(r.qtd ?? 0) },
+        { label: "Cortesia / 100%", value: String(r.qtd_cortesia ?? 0) },
+        { label: "MRR (provisão)", value: r.mrr || "R$ 0,00", cls: "is-ok" },
+        { label: "ARR", value: r.arr || "R$ 0,00" },
+      ]);
     }
-    tb.innerHTML = itens
-      .map(
-        (a) => `<tr>
-        <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)} · ${esc(a.slug || "—")}</div></td>
-        <td>${esc(a.plano_label)}</td>
-        <td>${esc(a.periodicidade_label)}</td>
-        <td>${esc(a.forma_label)}</td>
-        <td><strong>${esc(a.mrr)}</strong></td>
-        <td>${esc(a.ciclo)}</td>
-        <td>${esc(a.beneficio || "—")}</td>
-        <td>${esc(a.beneficio_prazo || "—")}</td>
-        <td><strong>${esc(a.cobrado_beneficio || a.ciclo)}</strong></td>
-        <td>${esc(a.efi_rotulo || "Não")}${a.efi_detalhe ? `<div class="Asf_Muted">${esc(a.efi_detalhe)}</div>` : ""}</td>
-        <td>${esc(a.proxima_cobranca_br || "—")}</td>
-      </tr>`
-      )
-      .join("");
+    const itens = (data?.itens || []).filter((a) => matchBusca(a, filtroAtivasBusca));
+    const total = (data?.itens || []).length;
+    const hint = el("asf_ativas_hint");
+    if (hint) {
+      hint.textContent = total
+        ? filtroAtivasBusca
+          ? `${itens.length} de ${total} pagante(s)`
+          : `${total} plano(s) que contam no MRR`
+        : "Nenhum plano pago ativo";
+    }
+    const tb = el("asf_ativas_tbody");
+    if (tb) {
+      if (!itens.length) {
+        tb.innerHTML = emptyRow(
+          9,
+          filtroAtivasBusca ? "Nenhum tenant encontrado com essa busca." : "Nenhum plano ativo com cobrança."
+        );
+      } else {
+        tb.innerHTML = itens.map(linhaAtivaHtml).join("");
+      }
+    }
+
+    const cortesiaAll = data?.cortesia || [];
+    const cortesia = cortesiaAll.filter((a) => matchBusca(a, filtroAtivasBusca));
+    const hintC = el("asf_cortesia_hint");
+    if (hintC) {
+      hintC.textContent = cortesiaAll.length
+        ? filtroAtivasBusca
+          ? `${cortesia.length} de ${cortesiaAll.length} · não entram no MRR`
+          : `${cortesiaAll.length} cortesia / cupom 100% · não entram no MRR`
+        : "Nenhuma cortesia ativa";
+    }
+    const tbc = el("asf_cortesia_tbody");
+    if (tbc) {
+      tbc.innerHTML = cortesia.length
+        ? cortesia.map(linhaAtivaHtml).join("")
+        : emptyRow(
+            9,
+            filtroAtivasBusca ? "Nenhum tenant encontrado com essa busca." : "Nenhuma cortesia / cupom 100%."
+          );
+    }
   }
 
   function renderInad(data) {
@@ -146,7 +257,7 @@
           <td>${esc(a.vencimento_br)}</td>
           <td><strong>${esc(a.valor)}</strong></td>
           <td>${esc(a.forma_label)}</td>
-          <td>${btnMenu(a)}</td>
+          <td>${btnMenuFatura(a)}</td>
         </tr>`;
         })
         .join("");
@@ -183,25 +294,31 @@
     if (!box) return;
     const meses = serie?.meses || [];
     const ano = serie?.ano || filtroAno;
-    el("asf_graf_ano").textContent = String(ano);
-    el("asf_graf_hint").textContent = `Ano ${ano} · ${serie?.faturado_ano || "R$ 0,00"} faturado · ${serie?.pago_ano || "R$ 0,00"} pago`;
+    const grafAno = el("asf_graf_ano");
+    const grafHint = el("asf_graf_hint");
+    if (grafAno) grafAno.textContent = String(ano);
+    if (grafHint) {
+      grafHint.textContent = `Ano ${ano} · ${serie?.pago_ano || "R$ 0,00"} pagos`;
+    }
 
     let max = 0;
     meses.forEach((m) => {
-      max = Math.max(max, Number(m.faturado_centavos || 0), Number(m.pago_centavos || 0));
+      max = Math.max(max, Number(m.pago_centavos || 0));
     });
     if (max <= 0) max = 1;
 
     box.innerHTML = meses
       .map((m) => {
-        const fat = Number(m.faturado_centavos || 0);
         const pago = Number(m.pago_centavos || 0);
-        const hFat = Math.round((fat / max) * 100);
-        const hPago = Math.round((pago / max) * 100);
+        const hPago = Math.max(pago > 0 ? 8 : 0, Math.round((pago / max) * 100));
         const on = Number(m.mes) === filtroMes ? " is-sel" : "";
-        return `<button type="button" class="Asf_BarGroup${on}" data-mes="${esc(m.mes)}" title="${esc(m.mes_label)}: faturado ${esc(m.faturado)} · pago ${esc(m.pago)}">
+        const valorTopo =
+          pago > 0
+            ? `<span class="Asf_BarValor">${esc(m.pago)}</span>`
+            : `<span class="Asf_BarValor is-zero">—</span>`;
+        return `<button type="button" class="Asf_BarGroup${on}" data-mes="${esc(m.mes)}" title="${esc(m.mes_label)}: ${esc(m.pago)}">
+          ${valorTopo}
           <div class="Asf_Bars">
-            <div class="Asf_Bar Asf_Bar--fat" style="height:${hFat}%"></div>
             <div class="Asf_Bar Asf_Bar--pago" style="height:${hPago}%"></div>
           </div>
           <span class="Asf_BarLabel">${esc(m.mes_label)}</span>
@@ -220,83 +337,550 @@
     });
   }
 
+  function renderBloq(data) {
+    const r = data?.resumo || {};
+    const sync = data?.sync || {};
+    const boxKpi = el("asf_bloq_kpis");
+    if (boxKpi) {
+      boxKpi.innerHTML = kpisHtml([
+        { label: "Itens", value: String(r.qtd ?? 0), cls: "is-warn" },
+        { label: "Bloqueado (lista)", value: r.valor || "R$ 0,00", cls: "is-danger" },
+        { label: "MED na Efí", value: r.bloqueio_med_efi || "R$ 0,00", cls: "is-danger" },
+        { label: "Saldo Efí", value: r.saldo_efi || "R$ 0,00" },
+      ]);
+    }
+    const hint = el("asf_bloq_hint");
+    const itens = data?.itens || [];
+    if (hint) {
+      hint.textContent = itens.length
+        ? `${itens.length} bloqueio(s) — MED / saldo contestado`
+        : "Nenhum bloqueio listado. Confira o sync abaixo.";
+    }
+    const syncEl = el("asf_bloq_sync");
+    if (syncEl) {
+      if (sync.ok) {
+        syncEl.textContent = `Sync Efí: ${sync.total_med ?? 0} MED · ${sync.abertos ?? 0} aberto(s) · ${sync.atualizados ?? 0} fatura(s) · ${sync.sem_fatura ?? 0} sem vínculo. Bloqueio MED conta: ${r.bloqueio_med_efi || "R$ 0,00"}.`;
+        syncEl.classList.remove("is-err");
+      } else {
+        syncEl.textContent = sync.message
+          ? `Sync Efí falhou: ${sync.message}`
+          : "Sync Efí falhou. Ative gn.infractions.read e gn.balance.read na aplicação Efí (API Pix) e atualize.";
+        syncEl.classList.add("is-err");
+      }
+    }
+    const tb = el("asf_bloq_tbody");
+    if (!tb) return;
+    if (!itens.length) {
+      const extra =
+        Number(sync.bloqueio_med_centavos || 0) > 0
+          ? ` Há ${r.bloqueio_med_efi || "valor"} bloqueado na conta Efí, mas a API de infrações não trouxe itens (escopo ou período).`
+          : "";
+      tb.innerHTML = emptyRow(8, `Nenhum item. Ao atualizar consultamos a Efí.${extra}`);
+      return;
+    }
+    tb.innerHTML = itens
+      .map((a) => {
+        const med = `<span class="Asf_Badge is-bloqueado">${esc(a.med_status_label || a.med_status || "Bloqueio")}</span>`;
+        const proto = a.protocolo ? `<div class="Asf_Muted">Prot. ${esc(a.protocolo)}</div>` : "";
+        const tenantId = a.id_tenant ? `#${esc(a.id_tenant)}` : "—";
+        const vinculo = a.vinculado
+          ? ""
+          : `<div class="Asf_Muted">Só na Efí (sem fatura local)</div>`;
+        const acoes = a.id_fatura
+          ? btnMenuFatura({ ...a, status_grupo: "bloqueado", lembrete_rotulo: "" })
+          : "—";
+        return `<tr>
+          <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">${tenantId}</div>${vinculo}</td>
+          <td>${esc(a.plano_label || "—")}</td>
+          <td>${esc(a.referencia || a.id_fatura || "—")}${proto}</td>
+          <td><strong>${esc(a.valor)}</strong></td>
+          <td>${esc(a.pago_br || "—")}</td>
+          <td>${med}<div class="Asf_Muted">${esc(a.med_atualizado_br || "")}</div></td>
+          <td>${esc(a.med_razao || "—")}</td>
+          <td class="Asf_ColAcoes">${acoes}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  function renderConciliacao(data) {
+    const r = data?.resumo || {};
+    const f = data?.filtros || {};
+    if (f.mes) filtroMes = Number(f.mes);
+    if (f.ano) filtroAno = Number(f.ano);
+    syncFiltroSelects();
+
+    const mesLbl = f.mes_label || `${String(filtroMes).padStart(2, "0")}/${filtroAno}`;
+    const box = el("asf_cx_kpis");
+    if (box) {
+      box.innerHTML = kpisHtml([
+        { label: `Recebido ${mesLbl}`, value: r.recebido_mes || "R$ 0,00", cls: "is-ok" },
+        { label: `Pagos (qtd)`, value: String(r.pago_mes_qtd ?? 0), cls: "is-ok" },
+        { label: `Bloqueado ${mesLbl}`, value: r.bloqueado_mes || "R$ 0,00", cls: "is-danger" },
+        {
+          label: "Pendentes c/ charge",
+          value: `${r.divergencias_qtd ?? 0} · ${r.divergencias || "R$ 0,00"}`,
+          cls: Number(r.divergencias_qtd || 0) > 0 ? "is-warn" : "",
+        },
+      ]);
+    }
+
+    const recebidos = data?.recebidos_mes || [];
+    const hintR = el("asf_cx_recebidos_hint");
+    if (hintR) {
+      hintR.textContent = recebidos.length
+        ? `${recebidos.length} charge(s) · ${r.recebido_mes || "R$ 0,00"} (só Efí, por data de pagamento)`
+        : `Nenhum recebimento Efí em ${mesLbl}`;
+    }
+    const tbr = el("asf_cx_recebidos_tbody");
+    if (tbr) {
+      if (!recebidos.length) {
+        tbr.innerHTML = emptyRow(7, "Nenhuma cobrança Efí paga neste mês de caixa.");
+      } else {
+        tbr.innerHTML = recebidos
+          .map((a) => {
+            return `<tr>
+              <td><strong>${esc(a.pago_br)}</strong><div class="Asf_Muted">venc. ${esc(a.vencimento_br || "—")}</div></td>
+              <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)} · ${esc(a.referencia || a.id_fatura)}</div></td>
+              <td><code>${esc(a.efi_charge_id)}</code></td>
+              <td>${esc(a.forma_label)}</td>
+              <td>${badgeStatus(a)}</td>
+              <td><strong>${esc(a.valor)}</strong></td>
+              <td class="Asf_ColAcoes">${btnMenuFatura({ ...a, lembrete_rotulo: "" })}</td>
+            </tr>`;
+          })
+          .join("");
+      }
+    }
+
+    const divs = data?.divergencias || [];
+    const hintD = el("asf_cx_div_hint");
+    if (hintD) {
+      hintD.textContent = divs.length
+        ? `${divs.length} charge(s) ainda pendente(s) no Drop — rode “Sincronizar com Efí”`
+        : "Nenhuma pendência com charge Efí";
+    }
+    const tbd = el("asf_cx_div_tbody");
+    if (tbd) {
+      if (!divs.length) {
+        tbd.innerHTML = emptyRow(7, "Nenhuma divergência potencial.");
+      } else {
+        tbd.innerHTML = divs
+          .map((a) => {
+            return `<tr>
+              <td><strong>${esc(a.vencimento_br)}</strong></td>
+              <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)} · ${esc(a.referencia || a.id_fatura)}</div></td>
+              <td><code>${esc(a.efi_charge_id)}</code></td>
+              <td>${esc(a.forma_label)}</td>
+              <td><span class="Asf_Badge is-pendente">${esc(a.status_label)}</span></td>
+              <td><strong>${esc(a.valor)}</strong></td>
+              <td class="Asf_ColAcoes">${btnMenuFatura({ ...a, status_grupo: "aberto", lembrete_rotulo: "" })}</td>
+            </tr>`;
+          })
+          .join("");
+      }
+    }
+  }
+
   function renderFat(data) {
     const r = data?.resumo || {};
     const f = data?.filtros || {};
-    if (f.mes) {
-      filtroMes = Number(f.mes);
-      const mesSel = el("asf_mes");
-      if (mesSel) mesSel.value = String(filtroMes);
-    }
-    if (f.ano) {
-      filtroAno = Number(f.ano);
-      const anoSel = el("asf_ano");
-      if (anoSel) anoSel.value = String(filtroAno);
-    }
+    if (f.mes) filtroMes = Number(f.mes);
+    if (f.ano) filtroAno = Number(f.ano);
+    syncFiltroSelects();
 
     const mesLbl = f.mes_label || `${String(filtroMes).padStart(2, "0")}/${filtroAno}`;
-    el("asf_fat_kpis").innerHTML = kpisHtml([
-      { label: `Faturado ${mesLbl}`, value: r.faturado_mes || "R$ 0,00" },
-      { label: `Pago ${mesLbl}`, value: r.pago_mes || "R$ 0,00", cls: "is-ok" },
-      { label: `Em aberto ${mesLbl}`, value: r.aberto_mes || "R$ 0,00", cls: "is-warn" },
-      { label: "Em aberto (total)", value: r.aberto_total || "R$ 0,00", cls: "is-danger" },
-    ]);
+    const boxKpi = el("asf_fat_kpis");
+    if (boxKpi) {
+      boxKpi.innerHTML = kpisHtml([
+        { label: `Pago ${mesLbl}`, value: r.pago_mes || "R$ 0,00", cls: "is-ok" },
+        { label: `Pagamentos`, value: String(r.pago_mes_qtd ?? 0), cls: "is-ok" },
+        { label: "Ticket médio", value: r.ticket_medio || "R$ 0,00" },
+        { label: `Pago no ano`, value: r.pago_ano || "R$ 0,00" },
+      ]);
+    }
 
     renderChart(data?.serie_ano);
 
-    const abertos = data?.em_aberto || [];
-    const noMes = abertos.filter((a) => a.no_mes_selecionado).length;
-    el("asf_aberto_hint").textContent = abertos.length
-      ? `${abertos.length} em aberto · ${noMes} com vencimento em ${mesLbl}`
-      : "Nenhuma cobrança em aberto";
-    const tba = el("asf_aberto_tbody");
-    if (!abertos.length) {
-      tba.innerHTML = emptyRow(8, "Nenhuma fatura emitida/vencida em aberto.");
-    } else {
-      tba.innerHTML = abertos
-        .map((a) => {
-          const st = String(a.status || "").toLowerCase();
-          const badge = st === "vencido" ? "is-vencido" : "is-pendente";
-          const rowCls = a.no_mes_selecionado ? ' class="is-mes"' : "";
-          return `<tr${rowCls}>
-          <td><strong>${esc(a.vencimento_br)}</strong><div class="Asf_Muted">emitida ${esc(a.criado_br || "—")}</div></td>
+    const todas = data?.emitidas_mes || [];
+    const filtradas = todas.filter((a) => matchBusca(a, filtroFatBusca));
+    const hint = el("asf_emitidas_hint");
+    if (hint) {
+      hint.textContent = todas.length
+        ? filtroFatBusca
+          ? `${filtradas.length} de ${todas.length} pagamento(s) em ${mesLbl}`
+          : `${todas.length} pagamento(s) em ${mesLbl}`
+        : `Nenhum pagamento em ${mesLbl}`;
+    }
+    const tba = el("asf_emitidas_tbody");
+    if (!tba) return;
+    if (!filtradas.length) {
+      tba.innerHTML = emptyRow(
+        8,
+        todas.length ? "Nenhum pagamento com essa busca." : "Nenhum pagamento neste mês."
+      );
+      return;
+    }
+    tba.innerHTML = filtradas
+      .map((a) => {
+        const menu = btnMenuFatura({ ...a, lembrete_rotulo: "" });
+        return `<tr>
+          <td><strong>${esc(a.pago_br || "—")}</strong><div class="Asf_Muted">venc. ${esc(a.vencimento_br || "—")}</div></td>
           <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)}</div></td>
           <td>${esc(a.plano_label)}</td>
           <td>${esc(a.referencia || a.id_fatura)}</td>
-          <td><span class="Asf_Badge ${badge}">${esc(a.status_label || a.status)}</span></td>
+          <td>${badgeStatus(a)}</td>
           <td>${esc(a.forma_label)}</td>
           <td><strong>${esc(a.valor)}</strong></td>
-          <td>${btnMenu(a)}</td>
+          <td class="Asf_ColAcoes">${menu}</td>
         </tr>`;
-        })
-        .join("");
-    }
+      })
+      .join("");
+  }
 
-    const pagos = data?.pagos_recentes || [];
-    const tbp = el("asf_pagos_tbody");
-    if (!pagos.length) {
-      tbp.innerHTML = emptyRow(5, "Nenhum pagamento recente.");
+  function renderCancelados(data) {
+    const r = data?.resumo || {};
+    const f = data?.filtros || {};
+    if (f.mes) filtroMes = Number(f.mes);
+    if (f.ano) filtroAno = Number(f.ano);
+    syncFiltroSelects();
+    const mesLbl = f.mes_label || `${String(filtroMes).padStart(2, "0")}/${filtroAno}`;
+    const box = el("asf_cancel_kpis");
+    if (box) {
+      box.innerHTML = kpisHtml([
+        { label: `Planos ${mesLbl}`, value: String(r.qtd_planos ?? 0), cls: "is-warn" },
+        { label: `Cobranças ${mesLbl}`, value: String(r.qtd_cobrancas ?? 0), cls: "is-danger" },
+        { label: "Valor cancelado", value: r.valor_cobrancas || "R$ 0,00", cls: "is-danger" },
+      ]);
+    }
+    const planos = data?.planos || [];
+    const hintP = el("asf_cancel_planos_hint");
+    if (hintP) {
+      hintP.textContent = planos.length
+        ? `${planos.length} plano(s) cancelado(s) em ${mesLbl}`
+        : `Nenhum plano cancelado em ${mesLbl}`;
+    }
+    const tbp = el("asf_cancel_planos_tbody");
+    if (tbp) {
+      tbp.innerHTML = planos.length
+        ? planos
+            .map(
+              (a) => `<tr>
+          <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)}</div></td>
+          <td>${esc(a.plano_label)}</td>
+          <td>${esc(a.cancelado_br || "—")}</td>
+          <td>${esc(a.efi || "—")}</td>
+        </tr>`
+            )
+            .join("")
+        : emptyRow(4, "Nenhum plano cancelado neste mês.");
+    }
+    const cob = data?.cobrancas || [];
+    const hintC = el("asf_cancel_cob_hint");
+    if (hintC) {
+      hintC.textContent = cob.length
+        ? `${cob.length} cobrança(s) · ${r.valor_cobrancas || "R$ 0,00"}`
+        : `Nenhuma cobrança cancelada em ${mesLbl}`;
+    }
+    const tbc = el("asf_cancel_cob_tbody");
+    if (tbc) {
+      tbc.innerHTML = cob.length
+        ? cob
+            .map(
+              (a) => `<tr>
+          <td><strong>${esc(a.cancelado_br || "—")}</strong></td>
+          <td><strong>${esc(a.nome)}</strong><div class="Asf_Muted">#${esc(a.id_tenant)}</div></td>
+          <td>${esc(a.plano_label)}</td>
+          <td>${esc(a.referencia || a.id_fatura || "—")}</td>
+          <td>${esc(a.forma_label || "—")}</td>
+          <td><strong>${esc(a.valor)}</strong></td>
+        </tr>`
+            )
+            .join("")
+        : emptyRow(6, "Nenhuma cobrança cancelada neste mês.");
+    }
+  }
+
+  function renderNotaFiscal(data) {
+    const r = data?.resumo || {};
+    const mesLbl = data?.filtros?.mes_label || `${String(filtroMes).padStart(2, "0")}/${filtroAno}`;
+    const qtd = Number(r.qtd || 0);
+    const com = Number(r.com_nf || 0);
+    const sem = Number(r.sem_nf || 0);
+    const box = el("asf_nf_kpis");
+    if (box) {
+      box.innerHTML = kpisHtml([
+        { label: "A emitir", value: String(sem), cls: "is-warn" },
+        { label: "Anexadas", value: String(com), cls: "is-ok" },
+        { label: "Pagas (com valor)", value: String(qtd) },
+        { label: "Valor pendente", value: r.valor_sem_nf || "R$ 0,00", cls: "is-warn" },
+      ]);
+    }
+    const prog = el("asf_nf_progress");
+    const bar = el("asf_nf_progress_bar");
+    const progTxt = el("asf_nf_progress_txt");
+    if (prog && bar && progTxt) {
+      if (qtd > 0) {
+        const pct = Math.round((com / qtd) * 100);
+        prog.hidden = false;
+        bar.style.width = `${pct}%`;
+        progTxt.textContent =
+          pct >= 100
+            ? `Mês ${mesLbl} concluído — todas as notas anexadas`
+            : `${com} de ${qtd} anexada(s) · ${pct}% do mês ${mesLbl}`;
+      } else {
+        prog.hidden = true;
+      }
+    }
+    const todas = data?.itens || [];
+    const filtradas = todas.filter((a) => {
+      if (!matchBusca(a, filtroNfBusca)) return false;
+      if (filtroNfStatus === "sem" && a.tem_nf) return false;
+      if (filtroNfStatus === "com" && !a.tem_nf) return false;
+      return true;
+    });
+    const hint = el("asf_nf_hint");
+    if (hint) {
+      hint.textContent = todas.length
+        ? filtroNfBusca || filtroNfStatus
+          ? `${filtradas.length} de ${todas.length} · ${mesLbl}`
+          : `${todas.length} cobrança(s) · ${mesLbl}`
+        : `Nada a emitir em ${mesLbl}`;
+    }
+    const tb = el("asf_nf_tbody");
+    if (!tb) return;
+    if (!filtradas.length) {
+      tb.innerHTML = emptyRow(
+        9,
+        todas.length
+          ? "Nenhuma cobrança com esses filtros."
+          : "Nenhuma cobrança paga com valor neste mês."
+      );
       return;
     }
-    tbp.innerHTML = pagos
-      .map(
-        (p) => `<tr>
-        <td>${esc(p.pago_br)}</td>
-        <td><strong>${esc(p.nome)}</strong><div class="Asf_Muted">#${esc(p.id_tenant)}</div></td>
-        <td>${esc(p.plano_label)}</td>
-        <td>${esc(p.periodicidade_label)}</td>
-        <td><strong>${esc(p.valor)}</strong></td>
-      </tr>`
-      )
+    tb.innerHTML = filtradas
+      .map((a) => {
+        const badge = a.tem_nf
+          ? `<span class="Asf_NfStatus is-ok"><i></i>Anexada<span class="Asf_NfStatusMeta">${esc(a.nf_anexado_br || "")}</span></span>`
+          : `<span class="Asf_NfStatus is-pend"><i></i>Pendente</span>`;
+        const dados = `<button type="button" class="Asf_ChipBtn" data-nf-dados="${esc(a.id_fatura)}" title="Abrir dados para emissão na H74">
+            <span class="Asf_ChipIco" aria-hidden="true">⧉</span>
+            <span>Dados NF</span>
+          </button>`;
+        const pdf = a.tem_nf
+          ? `<div class="Asf_Acoes Asf_Acoes--nf">
+              <button type="button" class="Asf_ChipBtn" data-nf-ver="${esc(a.id_fatura)}" title="Abrir PDF anexado">
+                <span class="Asf_ChipIco" aria-hidden="true">▣</span><span>Ver PDF</span>
+              </button>
+              <button type="button" class="Asf_ChipBtn is-ghost" data-nf-anexar="${esc(a.id_fatura)}" data-nf-nome="${esc(a.nome)}" title="Substituir PDF">
+                <span>Trocar</span>
+              </button>
+            </div>`
+          : `<div class="Asf_Acoes Asf_Acoes--nf">
+              <button type="button" class="Asf_ChipBtn" data-nf-anexar="${esc(a.id_fatura)}" data-nf-nome="${esc(a.nome)}" title="Anexar PDF da NFS-e">
+                <span class="Asf_ChipIco" aria-hidden="true">↑</span><span>Anexar PDF</span>
+              </button>
+            </div>`;
+        const inicial = esc(String(a.nome || "?").trim().charAt(0).toUpperCase() || "?");
+        return `<tr class="${a.tem_nf ? "is-nf-ok" : "is-nf-pend"}">
+          <td><strong>${esc(a.pago_br || "—")}</strong></td>
+          <td>
+            <div class="Asf_NfTenant">
+              <span class="Asf_NfAvatar" aria-hidden="true">${inicial}</span>
+              <span>
+                <strong>${esc(a.nome)}</strong>
+                <span class="Asf_Muted">#${esc(a.id_tenant)}</span>
+              </span>
+            </div>
+          </td>
+          <td>${esc(a.plano_label)}</td>
+          <td><span class="Asf_RefPill">${esc(a.referencia || a.id_fatura)}</span></td>
+          <td>${esc(a.forma_label)}</td>
+          <td><strong class="Asf_NfValor">${esc(a.valor)}</strong></td>
+          <td>${badge}</td>
+          <td class="Asf_ColDados">${dados}</td>
+          <td class="Asf_ColAcoes">${pdf}</td>
+        </tr>`;
+      })
       .join("");
+  }
+
+  function campoCopia(label, valor, obrigatorio) {
+    const v = String(valor ?? "");
+    const vazio = !v.trim();
+    const star = obrigatorio ? " *" : "";
+    const show = vazio ? "—" : v;
+    return `<label class="Asf_CopyField${vazio ? " is-empty" : ""}">
+      <span class="Asf_CopyLabel">${esc(label)}${star}</span>
+      <span class="Asf_CopyRow">
+        <input type="text" readonly value="${esc(show)}" data-copy-val="${esc(v)}" />
+        <button type="button" class="Asf_CopyBtn" data-copy-btn title="Copiar ${esc(label)}" aria-label="Copiar ${esc(label)}" ${vazio ? "disabled" : ""}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </span>
+    </label>`;
+  }
+
+  function htmlDadosNf(item) {
+    const t = item?.tomador || {};
+    const s = item?.servico || {};
+    const faltando = ["documento", "nome", "cep", "endereco", "numero", "bairro", "cidade", "uf"]
+      .filter((k) => !String(t[k] || "").trim()).length;
+    const aviso = faltando
+      ? `<p class="Asf_NfAviso">Faltam ${faltando} dado(s) no cadastro do tenant — complete antes de emitir.</p>`
+      : `<p class="Asf_NfOk">Cadastro completo para colar na H74.</p>`;
+    return `<div class="Asf_NfModalTop">
+        <div>
+          <p class="Asf_NfEyebrow">Tomador · NFS-e</p>
+          <p class="Asf_NfModalSub">${esc(item.plano_label || "")} · ${esc(item.referencia || "")} · ${esc(item.valor || "")}</p>
+        </div>
+        ${aviso}
+      </div>
+      <div class="Asf_CopyGrid">
+        ${campoCopia("CPF / CNPJ", t.documento, true)}
+        ${campoCopia("Nome / Razão social", t.nome, true)}
+        ${campoCopia("CEP", t.cep, false)}
+        ${campoCopia("Telefone", t.telefone, false)}
+        ${campoCopia("Endereço", t.endereco, false)}
+        ${campoCopia("Número", t.numero, false)}
+        ${campoCopia("Complemento", t.complemento, false)}
+        ${campoCopia("Bairro", t.bairro, false)}
+        ${campoCopia("Cidade", t.cidade, false)}
+        ${campoCopia("UF", t.uf, false)}
+      </div>
+      <div class="Asf_Bloco Asf_Bloco--nf">
+        <h4>Serviço</h4>
+        <div class="Asf_CopyGrid">
+          ${campoCopia("Discriminação", s.discriminacao || "", false)}
+          ${campoCopia("Valor", s.valor || item.valor || "", true)}
+        </div>
+      </div>`;
+  }
+
+  function abrirDadosNf(idFatura) {
+    const id = parseInt(idFatura || "0", 10);
+    const item = (cache?.nota_fiscal?.itens || []).find((x) => Number(x.id_fatura) === id);
+    if (!item) {
+      if (window.Swal) Swal.fire("Atenção", "Cobrança não encontrada na lista.", "warning");
+      return;
+    }
+    const modal = el("asf_modal");
+    const body = el("asf_modal_body");
+    const titulo = el("asf_modal_titulo");
+    if (!modal || !body) return;
+    if (titulo) titulo.textContent = `Dados NF · ${item.nome || "Tenant"}`;
+    body.innerHTML = htmlDadosNf(item);
+    if (typeof modal.showModal === "function") modal.showModal();
+    else modal.hidden = false;
+  }
+
+  async function copiarTexto(texto, btn) {
+    const val = String(texto ?? "");
+    if (!val.trim()) return;
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(val);
+      else {
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      if (btn) {
+        btn.classList.add("is-ok");
+        const prev = btn.getAttribute("data-label-html") || btn.innerHTML;
+        btn.setAttribute("data-label-html", prev);
+        btn.innerHTML = "✓";
+        setTimeout(() => {
+          btn.innerHTML = btn.getAttribute("data-label-html") || prev;
+          btn.classList.remove("is-ok");
+        }, 900);
+      }
+    } catch (e) {
+      if (window.Swal) Swal.fire("Copiar", e.message || "Não foi possível copiar.", "error");
+    }
+  }
+
+  async function anexarNfFatura(idFatura, arquivo) {
+    const base = cfg.apiAnexarNf || "/configuracoes/assinaturas-faturamento/fatura/";
+    const fd = new FormData();
+    fd.append("nf", arquivo, arquivo.name || "nota-fiscal.pdf");
+    const r = await fetch(`${base}${idFatura}/anexar-nf`, {
+      method: "POST",
+      credentials: "same-origin",
+      body: fd,
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Falha ao anexar a nota.");
+    return j;
+  }
+
+  function verNfFatura(idFatura) {
+    const base = cfg.apiBaixarNf || "/configuracoes/assinaturas-faturamento/fatura/";
+    window.open(`${base}${idFatura}/nf`, "_blank", "noopener");
   }
 
   function renderAll(j) {
     cache = j;
+    lerFiltros();
     renderAtivas(j.ativas);
     renderInad(j.inadimplencia);
+    renderBloq(j.bloqueados);
+    renderConciliacao(j.conciliacao);
     renderFat(j.faturamento);
-    setStatus(`Atualizado agora · competência ${filtroMes.toString().padStart(2, "0")}/${filtroAno}.`);
+    renderNotaFiscal(j.nota_fiscal);
+    renderCancelados(j.cancelados);
+    setStatus(`Atualizado agora · mês ${filtroMes.toString().padStart(2, "0")}/${filtroAno}.`);
+  }
+
+  function rerenderLocal() {
+    if (!cache) return;
+    lerFiltros();
+    renderAtivas(cache.ativas);
+    renderConciliacao(cache.conciliacao);
+    renderFat(cache.faturamento);
+    renderNotaFiscal(cache.nota_fiscal);
+    renderCancelados(cache.cancelados);
+  }
+
+  async function sincronizarEfi() {
+    const btn = el("asf_btnSyncEfi");
+    const syncEl = el("asf_cx_sync");
+    if (btn) btn.disabled = true;
+    if (syncEl) {
+      syncEl.hidden = false;
+      syncEl.textContent = "Consultando charges abertas na Efí…";
+      syncEl.classList.remove("is-err");
+    }
+    setStatus("Sincronizando com Efí…");
+    try {
+      const resp = await fetch(cfg.apiSyncEfi, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        credentials: "same-origin",
+        body: "{}",
+      });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok || !j.success) {
+        throw new Error(j.message || "Falha no sync Efí");
+      }
+      const msg = `Sync: ${j.consultadas ?? 0} consultada(s) · ${j.alterados ?? 0} alterada(s) · ${j.pagos ?? 0} paga(s).`;
+      if (syncEl) syncEl.textContent = msg;
+      setStatus(msg);
+      await carregar();
+    } catch (e) {
+      if (syncEl) {
+        syncEl.textContent = e.message || String(e);
+        syncEl.classList.add("is-err");
+      }
+      setStatus(e.message || String(e), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function carregar() {
@@ -323,20 +907,20 @@
 
   let cancelando = false;
   let menuAlvo = null;
+  let menuTipo = null;
   let menuAbertoEm = 0;
 
-  function fecharMenu() {
-    const menu = el("asf_menu");
-    if (!menu) return;
-    menu.hidden = true;
+  function fecharMenus() {
+    ["asf_menu", "asf_menu_ativa"].forEach((id) => {
+      const menu = el(id);
+      if (menu) menu.hidden = true;
+    });
     menuAlvo = null;
+    menuTipo = null;
   }
 
-  function abrirMenu(btn) {
-    const menu = el("asf_menu");
-    if (!menu) return;
+  function posicionarMenu(menu, btn) {
     menu.hidden = false;
-    menuAlvo = btn;
     menuAbertoEm = Date.now();
     const rect = btn.getBoundingClientRect();
     const largura = menu.offsetWidth || 196;
@@ -348,6 +932,34 @@
     if (top + altura > window.innerHeight - 8) top = Math.max(8, rect.top - altura - 6);
     menu.style.top = `${top}px`;
     menu.style.left = `${left}px`;
+  }
+
+  function abrirMenuFatura(btn) {
+    const menu = el("asf_menu");
+    if (!menu) return;
+    el("asf_menu_ativa") && (el("asf_menu_ativa").hidden = true);
+    const grupo = String(btn.getAttribute("data-status-grupo") || "aberto").toLowerCase();
+    const btnLembrete = menu.querySelector('[data-acao="lembrete"]');
+    const btnCancelar = menu.querySelector('[data-acao="cancelar"]');
+    if (btnLembrete) btnLembrete.hidden = grupo !== "aberto";
+    if (btnCancelar) btnCancelar.hidden = grupo !== "aberto";
+    // bloqueado / pago / cancelado: só detalhe
+    menuAlvo = btn;
+    menuTipo = "fatura";
+    posicionarMenu(menu, btn);
+  }
+
+  function abrirMenuAtiva(btn) {
+    const menu = el("asf_menu_ativa");
+    if (!menu) return;
+    el("asf_menu") && (el("asf_menu").hidden = true);
+    const btnCriar = menu.querySelector('[data-acao-ativa="criar_efi"]');
+    const btnCancelar = menu.querySelector('[data-acao-ativa="cancelar_assinatura"]');
+    if (btnCriar) btnCriar.hidden = btn.getAttribute("data-criar-efi") !== "1";
+    if (btnCancelar) btnCancelar.hidden = btn.getAttribute("data-cancelar") !== "1";
+    menuAlvo = btn;
+    menuTipo = "ativa";
+    posicionarMenu(menu, btn);
   }
 
   function linhaDetalhe(rotulo, valor) {
@@ -481,9 +1093,6 @@
     });
     if (!c.isConfirmed) return;
     cancelando = true;
-    document.querySelectorAll("[data-asf-cancelar]").forEach((b) => {
-      b.disabled = true;
-    });
     Swal.fire({ title: "Cancelando…", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
       const r = await fetch(cfg.apiCancelar, {
@@ -496,14 +1105,156 @@
       if (!r.ok || !j.success) throw new Error(j.message || "Não foi possível cancelar a cobrança.");
       await Swal.fire({ icon: "success", title: "Cobrança cancelada", text: j.message || "Cancelada.", confirmButtonColor: "#021F81" });
       await carregar();
-    } catch (e) {
-      document.querySelectorAll("[data-asf-cancelar]").forEach((b) => {
-        b.disabled = false;
-      });
-      throw e;
     } finally {
       cancelando = false;
     }
+  }
+
+  function htmlDetalheTenant(t) {
+    const fat = t.ultima_fatura || null;
+    const fatHtml = fat
+      ? `${esc(fat.referencia)} · ${esc(fat.status_label)} · ${esc(fat.valor)}`
+      : "—";
+    return `
+      <dl class="Asf_Detalhe">
+        ${linhaDetalhe("Tenant", `${t.nome || ""} #${t.id_tenant || ""}`)}
+        ${linhaDetalhe("Slug", t.slug)}
+        ${linhaDetalhe("Plano", t.plano_label)}
+        ${linhaDetalhe("Ciclo", t.periodicidade_label)}
+        ${linhaDetalhe("Forma", t.forma_label)}
+        ${linhaDetalhe("E-mail cobrança", t.email_cobranca)}
+        ${linhaDetalhe("Adesão", t.inicio_cobranca_br)}
+        ${linhaDetalhe("Próx. cobrança", t.proxima_cobranca_br)}
+        ${linhaDetalhe("Recorrência Efí", t.assinatura_status_label)}
+        ${linhaDetalhe("Subscription Efí", t.efi_subscription_id || "—")}
+        ${linhaDetalhe("Última fatura", fatHtml)}
+      </dl>`;
+  }
+
+  async function verDetalheTenant(btn) {
+    const idTenant = parseInt(btn.getAttribute("data-tenant") || "0", 10);
+    if (!idTenant) return;
+    const modal = el("asf_modal");
+    const body = el("asf_modal_body");
+    const titulo = el("asf_modal_titulo");
+    if (!modal || !body) return;
+    if (titulo) titulo.textContent = "Assinatura";
+    body.innerHTML = `<p class="Asf_Hint">Carregando…</p>`;
+    if (typeof modal.showModal === "function") modal.showModal();
+    else modal.hidden = false;
+    const url = new URL(`${cfg.apiTenant || ""}${idTenant}`, window.location.origin);
+    const r = await fetch(url.toString(), { credentials: "include", headers: { Accept: "application/json" } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Não foi possível abrir o detalhe.");
+    const t = j.tenant || {};
+    if (titulo) titulo.textContent = t.nome || `Tenant #${idTenant}`;
+    body.innerHTML = htmlDetalheTenant(t);
+  }
+
+  async function criarAssinaturaEfi(btn) {
+    const idTenant = parseInt(btn.getAttribute("data-tenant") || "0", 10);
+    const nome = btn.getAttribute("data-nome") || "este tenant";
+    if (!idTenant || !window.Swal) return;
+    const c = await Swal.fire({
+      title: "Criar assinatura na Efí?",
+      html: `<p style="margin:0 0 8px"><strong>${esc(nome)}</strong></p><p style="margin:0">Gera a recorrência na Efí. A 1ª cobrança fica para o <strong>próximo ciclo</strong> (boleto) — o período já pago não é re-cobrado.</p><p style="margin:8px 0 0;color:#64748b;font-size:0.9rem">Se a forma for cartão, não dá para criar aqui (falta o token).</p>`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonText: "Criar na Efí",
+      cancelButtonText: "Voltar",
+      confirmButtonColor: "#021F81",
+    });
+    if (!c.isConfirmed) return;
+    Swal.fire({ title: "Criando…", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    const r = await fetch(cfg.apiCriarEfi, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ id_tenant: idTenant }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Não foi possível criar a assinatura.");
+    await Swal.fire({
+      icon: "success",
+      title: "Assinatura na Efí",
+      text: j.message || j.mensagem || "Criada.",
+      confirmButtonColor: "#021F81",
+    });
+    await carregar();
+  }
+
+  async function cancelarAgoraTenant(btn) {
+    const idTenant = parseInt(btn.getAttribute("data-tenant") || "0", 10);
+    const nome = btn.getAttribute("data-nome") || "este tenant";
+    if (!idTenant || !window.Swal) return;
+    const c = await Swal.fire({
+      title: "Cancelar agora?",
+      html: `<p style="margin:0 0 8px"><strong>${esc(nome)}</strong></p><p style="margin:0">Volta ao Explorar neste instante. Todas as cobranças em aberto são canceladas na Efí. O cliente não recebe e-mail.</p>`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonText: "Cancelar agora",
+      cancelButtonText: "Voltar",
+      confirmButtonColor: "#E53935",
+    });
+    if (!c.isConfirmed) return;
+    Swal.fire({ title: "Rebaixando…", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    const r = await fetch(cfg.apiRebaixarAgora, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ id_tenant: idTenant }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Não foi possível rebaixar.");
+    await Swal.fire({
+      icon: "success",
+      title: "Plano rebaixado",
+      text: j.message || "Voltou ao Explorar.",
+      confirmButtonColor: "#021F81",
+    });
+    await carregar();
+  }
+
+  async function cancelarAssinaturaTenant(btn) {
+    const idTenant = parseInt(btn.getAttribute("data-tenant") || "0", 10);
+    const nome = btn.getAttribute("data-nome") || "este tenant";
+    if (!idTenant || !window.Swal) return;
+    const c = await Swal.fire({
+      title: "Cancelar assinatura?",
+      html: `<p style="margin:0 0 8px"><strong>${esc(nome)}</strong></p><p style="margin:0">Encerra a recorrência (Efí e local). O período já pago continua até o fim; depois a conta volta ao Explorar.</p>`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonText: "Sim, cancelar",
+      cancelButtonText: "Voltar",
+      confirmButtonColor: "#E53935",
+    });
+    if (!c.isConfirmed) return;
+    Swal.fire({ title: "Cancelando…", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    const r = await fetch(cfg.apiCancelarAssinatura, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ id_tenant: idTenant }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Não foi possível cancelar.");
+    await Swal.fire({
+      icon: "success",
+      title: "Assinatura cancelada",
+      text: j.message || "Cancelada.",
+      confirmButtonColor: "#021F81",
+    });
+    await carregar();
+  }
+
+  function acaoAtiva(acao, btn) {
+    const falha = (e) => {
+      if (window.Swal) Swal.fire("Erro", e.message || "Não foi possível concluir.", "error");
+    };
+    if (acao === "detalhe") verDetalheTenant(btn).catch(falha);
+    else if (acao === "criar_efi") criarAssinaturaEfi(btn).catch(falha);
+    else if (acao === "cancelar_assinatura") cancelarAssinaturaTenant(btn).catch(falha);
+    else if (acao === "cancelar_agora") cancelarAgoraTenant(btn).catch(falha);
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -517,18 +1268,31 @@
       if (ev.target === el("asf_modal")) el("asf_modal").close();
     });
     document.addEventListener("click", (ev) => {
-      const menuBtn = ev.target.closest("[data-asf-menu]");
-      if (menuBtn) {
+      const menuBtnFat = ev.target.closest("[data-asf-menu]");
+      if (menuBtnFat) {
         ev.stopPropagation();
-        if (menuAlvo === menuBtn && el("asf_menu") && !el("asf_menu").hidden) fecharMenu();
-        else abrirMenu(menuBtn);
+        if (menuAlvo === menuBtnFat && menuTipo === "fatura" && el("asf_menu") && !el("asf_menu").hidden) {
+          fecharMenus();
+        } else {
+          abrirMenuFatura(menuBtnFat);
+        }
         return;
       }
-      const acaoBtn = ev.target.closest("#asf_menu [data-acao]");
-      if (acaoBtn && menuAlvo) {
+      const menuBtnAtiva = ev.target.closest("[data-asf-menu-ativa]");
+      if (menuBtnAtiva) {
+        ev.stopPropagation();
+        if (menuAlvo === menuBtnAtiva && menuTipo === "ativa" && el("asf_menu_ativa") && !el("asf_menu_ativa").hidden) {
+          fecharMenus();
+        } else {
+          abrirMenuAtiva(menuBtnAtiva);
+        }
+        return;
+      }
+      const acaoFat = ev.target.closest("#asf_menu [data-acao]");
+      if (acaoFat && menuAlvo && menuTipo === "fatura") {
         const alvo = menuAlvo;
-        const acao = acaoBtn.getAttribute("data-acao");
-        fecharMenu();
+        const acao = acaoFat.getAttribute("data-acao");
+        fecharMenus();
         const falha = (e) => {
           if (window.Swal) Swal.fire("Erro", e.message || "Não foi possível concluir.", "error");
         };
@@ -537,22 +1301,110 @@
         else if (acao === "cancelar") cancelarCobranca(alvo).catch(falha);
         return;
       }
-      if (!ev.target.closest("#asf_menu")) fecharMenu();
+      const acaoAt = ev.target.closest("#asf_menu_ativa [data-acao-ativa]");
+      if (acaoAt && menuAlvo && menuTipo === "ativa") {
+        const alvo = menuAlvo;
+        const acao = acaoAt.getAttribute("data-acao-ativa");
+        fecharMenus();
+        acaoAtiva(acao, alvo);
+        return;
+      }
+      if (!ev.target.closest("#asf_menu") && !ev.target.closest("#asf_menu_ativa")) fecharMenus();
     });
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") fecharMenu();
+      if (ev.key === "Escape") fecharMenus();
     });
     window.addEventListener(
       "scroll",
       () => {
         if (Date.now() - menuAbertoEm < 250) return;
-        fecharMenu();
+        fecharMenus();
       },
       true
     );
     el("asf_mes")?.addEventListener("change", carregar);
     el("asf_ano")?.addEventListener("change", carregar);
-    setTab("ativas");
+    el("asf_mes_cx")?.addEventListener("change", carregar);
+    el("asf_ano_cx")?.addEventListener("change", carregar);
+    el("asf_mes_nf")?.addEventListener("change", carregar);
+    el("asf_ano_nf")?.addEventListener("change", carregar);
+    el("asf_mes_cancel")?.addEventListener("change", carregar);
+    el("asf_ano_cancel")?.addEventListener("change", carregar);
+    el("asf_btnSyncEfi")?.addEventListener("click", sincronizarEfi);
+    el("asf_ativas_busca")?.addEventListener("input", () => {
+      filtroAtivasBusca = (el("asf_ativas_busca")?.value || "").trim().toLowerCase();
+      if (cache) renderAtivas(cache.ativas);
+    });
+    el("asf_fat_busca")?.addEventListener("input", () => {
+      filtroFatBusca = (el("asf_fat_busca")?.value || "").trim().toLowerCase();
+      if (cache) renderFat(cache.faturamento);
+    });
+    el("asf_nf_busca")?.addEventListener("input", () => {
+      filtroNfBusca = (el("asf_nf_busca")?.value || "").trim().toLowerCase();
+      if (cache) renderNotaFiscal(cache.nota_fiscal);
+    });
+    el("asf_nf_status")?.addEventListener("change", () => {
+      filtroNfStatus = (el("asf_nf_status")?.value || "").trim().toLowerCase();
+      if (cache) renderNotaFiscal(cache.nota_fiscal);
+    });
+    el("asf_nf_file")?.addEventListener("change", async () => {
+      const input = el("asf_nf_file");
+      const file = input?.files?.[0];
+      const idFatura = nfUploadAlvo;
+      nfUploadAlvo = null;
+      if (input) input.value = "";
+      if (!file || !idFatura) return;
+      if (!String(file.name || "").toLowerCase().endsWith(".pdf")) {
+        if (window.Swal) Swal.fire("Atenção", "Envie um arquivo PDF.", "warning");
+        return;
+      }
+      try {
+        if (window.Swal) {
+          Swal.fire({
+            title: "Anexando…",
+            text: "Enviando a nota fiscal.",
+            allowOutsideClick: false,
+            didOpen: () => Swal.showLoading(),
+          });
+        }
+        await anexarNfFatura(idFatura, file);
+        if (window.Swal) {
+          await Swal.fire("Pronto", "Nota fiscal anexada à cobrança.", "success");
+        }
+        await carregar();
+      } catch (e) {
+        if (window.Swal) Swal.fire("Erro", e.message || "Falha ao anexar.", "error");
+      }
+    });
+    document.addEventListener("click", (ev) => {
+      const copyBtn = ev.target.closest("[data-copy-btn]");
+      if (copyBtn) {
+        ev.preventDefault();
+        const input = copyBtn.closest(".Asf_CopyRow")?.querySelector("input");
+        const val = input?.getAttribute("data-copy-val") ?? input?.value ?? "";
+        copiarTexto(val, copyBtn);
+        return;
+      }
+      const dados = ev.target.closest("[data-nf-dados]");
+      if (dados) {
+        ev.preventDefault();
+        abrirDadosNf(dados.getAttribute("data-nf-dados"));
+        return;
+      }
+      const ver = ev.target.closest("[data-nf-ver]");
+      if (ver) {
+        ev.preventDefault();
+        verNfFatura(ver.getAttribute("data-nf-ver"));
+        return;
+      }
+      const anexar = ev.target.closest("[data-nf-anexar]");
+      if (anexar) {
+        ev.preventDefault();
+        nfUploadAlvo = anexar.getAttribute("data-nf-anexar");
+        el("asf_nf_file")?.click();
+      }
+    });
+    setTab("faturamento");
     carregar();
   });
 })();

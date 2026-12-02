@@ -18,6 +18,8 @@
 
   let dadosCache = [];
   let vinculoAtual = null;
+  let metaLista = { total: 0, exibidos: 0, limite: 100, limitado: false, filtrado: false };
+  const listaHint = document.getElementById("vd_listaHint");
 
   const STATUS_VISIVEIS = ["pausado", "aguardando", "ativo"];
   const ORDEM_STATUS = { pausado: 0, aguardando: 1, ativo: 2 };
@@ -122,37 +124,26 @@
     });
   }
 
+  function atualizarHint() {
+    if (!listaHint) return;
+    const total = Number(metaLista.total || 0);
+    const exibidos = Number(metaLista.exibidos || 0);
+    const limite = Number(metaLista.limite || 100);
+    if (!metaLista.limitado || total <= exibidos) {
+      listaHint.hidden = true;
+      listaHint.textContent = "";
+      return;
+    }
+    listaHint.hidden = false;
+    if (metaLista.filtrado) {
+      listaHint.textContent = `Mostrando ${exibidos} de ${total} resultados do filtro (máx. ${limite}). Refine a busca para achar o restante.`;
+    } else {
+      listaHint.textContent = `Mostrando os ${exibidos} mais recentes. Há ${total} no total — use os filtros para buscar no banco.`;
+    }
+  }
+
   function aplicarFiltros() {
-    const nomeQ = (fNome?.value || "").trim();
-    const razaoQ = (fRazao?.value || "").trim();
-    const docQ = soDigitos(fDoc?.value || "");
-    const stQ = (fStatus?.value || "").trim();
-    const folQ = (fFollow?.value || "").trim();
-    const hoje = hojeSP();
-    const limite7 = somaDias(hoje, 7);
-
-    const filtrados = dadosCache.filter((v) => {
-      if (!STATUS_VISIVEIS.includes(v.status)) return false;
-      if (stQ && v.status !== stQ) return false;
-      if (folQ === "sem" && v.follow_contato) return false;
-      if (folQ === "7") {
-        const ret = v.follow_retorno || "";
-        if (!ret || ret < hoje || ret > limite7) return false;
-      }
-      if (folQ === "vencido") {
-        const ret = v.follow_retorno || "";
-        if (!ret || ret >= hoje) return false;
-      }
-      if (nomeQ) {
-        const okNome = contem(v.nome, nomeQ) || contem(v.responsavel, nomeQ);
-        if (!okNome) return false;
-      }
-      if (razaoQ && !contem(v.razao_social, razaoQ)) return false;
-      if (docQ && !soDigitos(v.documento).includes(docQ)) return false;
-      return true;
-    });
-
-    renderCards(ordenarCards(filtrados));
+    carregar();
   }
 
   function renderCards(rows) {
@@ -160,7 +151,13 @@
       lista.innerHTML = "";
       if (vazio) {
         vazio.hidden = false;
-        vazio.textContent = dadosCache.length
+        const temFiltro =
+          !!(fNome?.value || "").trim() ||
+          !!(fRazao?.value || "").trim() ||
+          !!(fDoc?.value || "").trim() ||
+          !!(fStatus?.value || "").trim() ||
+          !!(fFollow?.value || "").trim();
+        vazio.textContent = temFiltro
           ? "Nenhum resultado para os filtros informados."
           : "Nenhuma solicitação ou vínculo.";
       }
@@ -284,11 +281,13 @@
 
     const chips = [];
     if (v.email) {
-      chips.push(`<a class="VdDet_Chip" href="mailto:${esc(v.email)}">E-mail</a>`);
+      chips.push(
+        `<a class="VdDet_Chip" href="mailto:${esc(v.email)}" data-fol-click="email">E-mail</a>`
+      );
     }
     if (waHref) {
       chips.push(
-        `<a class="VdDet_Chip is-wa" href="${esc(waHref)}" target="_blank" rel="noopener">WhatsApp</a>`
+        `<a class="VdDet_Chip is-wa" href="${esc(waHref)}" target="_blank" rel="noopener" data-fol-click="whatsapp">WhatsApp</a>`
       );
     }
     if (siteUrl) {
@@ -355,13 +354,13 @@
               <div><dt>Responsável</dt><dd>${esc(v.contato_nome || "—")}</dd></div>
               <div><dt>E-mail</dt><dd>${
                 v.email
-                  ? `<a href="mailto:${esc(v.email)}">${esc(v.email)}</a>`
+                  ? `<a href="mailto:${esc(v.email)}" data-fol-click="email">${esc(v.email)}</a>`
                   : "—"
               }</dd></div>
               <div><dt>Telefone</dt><dd>${esc(fmtTel(v.telefone))}</dd></div>
               <div><dt>WhatsApp</dt><dd>${
                 waHref
-                  ? `<a class="VdDet_WaLink" href="${esc(waHref)}" target="_blank" rel="noopener">${esc(fmtTel(v.whatsapp))}</a>`
+                  ? `<a class="VdDet_WaLink" href="${esc(waHref)}" target="_blank" rel="noopener" data-fol-click="whatsapp">${esc(fmtTel(v.whatsapp))}</a>`
                   : "—"
               }</dd></div>
             </dl>
@@ -539,6 +538,34 @@
     pintarFollow(j.dados || []);
   }
 
+  const FOL_CLICK_DESC = {
+    whatsapp: "Clicou no link de WhatsApp.",
+    email: "Clicou no link de e-mail.",
+  };
+  const folClickDebounce = new Map();
+
+  async function postFollowup({ dataContato, descricao, dataRetorno }) {
+    if (!vinculoAtual) return { success: false, message: "Vínculo inválido." };
+    const r = await fetch("/fornecedor/vendedores/followup", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: vinculoAtual.id,
+        data_contato: dataContato,
+        descricao,
+        data_retorno: dataRetorno || "",
+      }),
+    });
+    let j = {};
+    try {
+      j = await r.json();
+    } catch (_) {
+      j = { success: false, message: "Erro no servidor (" + r.status + ")." };
+    }
+    return j;
+  }
+
   async function salvarFollow(ev) {
     ev.preventDefault();
     if (!vinculoAtual) return;
@@ -557,23 +584,7 @@
       Swal?.fire("Atenção", "Informe a descrição do contato.", "warning");
       return;
     }
-    const r = await fetch("/fornecedor/vendedores/followup", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: vinculoAtual.id,
-        data_contato: dataContato,
-        descricao,
-        data_retorno: dataRetorno,
-      }),
-    });
-    let j = {};
-    try {
-      j = await r.json();
-    } catch (_) {
-      j = { success: false, message: "Erro no servidor (" + r.status + ")." };
-    }
+    const j = await postFollowup({ dataContato, descricao, dataRetorno });
     if (!j.success) {
       if (window.Swal) Swal.fire("Erro", j.message || "Falha", "error");
       else alert(j.message || "Falha");
@@ -586,6 +597,34 @@
     pintarFollow(j.dados || []);
     aplicarFollowNoCard(vinculoAtual.id, j.follow_contato, j.follow_retorno);
     if (window.Swal) Swal.fire("OK", j.message || "Contato registrado.", "success");
+  }
+
+  async function registrarFollowPorClick(canal) {
+    if (!vinculoAtual?.id) return;
+    const key = String(vinculoAtual.id) + ":" + canal;
+    const agora = Date.now();
+    const ultimo = folClickDebounce.get(key) || 0;
+    if (agora - ultimo < 4000) return;
+    folClickDebounce.set(key, agora);
+
+    const descricao = FOL_CLICK_DESC[canal];
+    if (!descricao) return;
+
+    try {
+      const j = await postFollowup({
+        dataContato: hojeSP(),
+        descricao,
+        dataRetorno: "",
+      });
+      if (!j.success) return;
+      aplicarFollowNoCard(vinculoAtual.id, j.follow_contato, j.follow_retorno);
+      const painelFollow = modalBody?.querySelector('[data-painel="follow"]');
+      if (painelFollow && !painelFollow.hidden) {
+        pintarFollow(j.dados || []);
+      }
+    } catch (_) {
+      /* clique no link não deve ser bloqueado */
+    }
   }
 
   function trocarAba(aba) {
@@ -642,20 +681,40 @@
   }
 
   async function carregar() {
-    const r = await fetch("/fornecedor/vendedores/dados", { credentials: "same-origin" });
+    const p = new URLSearchParams();
+    const nomeQ = (fNome?.value || "").trim();
+    const razaoQ = (fRazao?.value || "").trim();
+    const docQ = soDigitos(fDoc?.value || "");
+    const stQ = (fStatus?.value || "").trim();
+    const folQ = (fFollow?.value || "").trim();
+    if (nomeQ) p.set("nome", nomeQ);
+    if (razaoQ) p.set("razao", razaoQ);
+    if (docQ) p.set("documento", docQ);
+    if (stQ) p.set("status", stQ);
+    if (folQ) p.set("follow", folQ);
+    const qs = p.toString();
+    const r = await fetch(`/fornecedor/vendedores/dados${qs ? `?${qs}` : ""}`, { credentials: "same-origin" });
     const j = await r.json();
     if (!j.success) {
       lista.textContent = j.message || "Erro";
       return;
     }
     dadosCache = j.dados || [];
-    atualizarResumo();
-    aplicarFiltros();
+    metaLista = {
+      total: Number(j.total || 0),
+      exibidos: Number(j.exibidos || dadosCache.length || 0),
+      limite: Number(j.limite || 100),
+      limitado: !!j.limitado,
+      filtrado: !!j.filtrado,
+    };
+    atualizarResumo(j.resumo || {});
+    atualizarHint();
+    renderCards(ordenarCards(dadosCache.filter((v) => STATUS_VISIVEIS.includes(v.status))));
   }
 
-  function atualizarResumo() {
-    const nCon = dadosCache.filter((v) => v.status === "ativo").length;
-    const nAg = dadosCache.filter((v) => v.status === "aguardando").length;
+  function atualizarResumo(resumo) {
+    const nCon = Number(resumo.conectados ?? dadosCache.filter((v) => v.status === "ativo").length);
+    const nAg = Number(resumo.aguardando ?? dadosCache.filter((v) => v.status === "aguardando").length);
     const elC = document.getElementById("vd_nConectados");
     const elA = document.getElementById("vd_nAguardando");
     const lblC = document.getElementById("vd_lblConectados");
@@ -769,6 +828,13 @@
   });
 
   modalBody?.addEventListener("click", (e) => {
+    const clickFol = e.target.closest("[data-fol-click]");
+    if (clickFol) {
+      const canal = (clickFol.getAttribute("data-fol-click") || "").trim().toLowerCase();
+      if (canal === "email" || canal === "whatsapp") {
+        registrarFollowPorClick(canal);
+      }
+    }
     const tab = e.target.closest("[data-aba]");
     if (!tab) return;
     trocarAba(tab.getAttribute("data-aba"));

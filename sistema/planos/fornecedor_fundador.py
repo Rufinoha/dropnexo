@@ -1,14 +1,17 @@
-# sistema/planos/fornecedor_fundador.py — programa Fornecedor Fundador (10 vagas, vitalicio)
+# sistema/planos/fornecedor_fundador.py — programa Fornecedor Fundador (vitalicio)
 from __future__ import annotations
 
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 _log = logging.getLogger(__name__)
 
-VAGAS_MAX = 10
+# Divulgação pública (landing / copy) vs teto real do sistema (buffer operacional).
+VAGAS_DIVULGADAS = 15
+VAGAS_MAX = max(VAGAS_DIVULGADAS, int(os.getenv("FUNDADOR_VAGAS_MAX", "15") or "15"))
 PLANO_HUB = "enterprise"
 EMAIL_ESPERA = "hazael@h74.com.br"
 EMAIL_TESTE = "hazael@h74.com.br"
@@ -19,6 +22,8 @@ TEXTO_PRAZO_ATIVACAO = (
     "Para manter a vaga, publique pelo menos 20 produtos em até 14 dias "
     "e atenda os pedidos recebidos."
 )
+
+_cache_revendedores: dict[str, Any] = {"em": 0.0, "total": 0, "arredondado": 0, "texto": ""}
 
 
 def garantir_colunas_fundador(cur) -> None:
@@ -98,15 +103,67 @@ def status_programa(cur) -> dict[str, Any]:
     except Exception:
         _log.exception("garantir_colunas_fundador")
     usados = contar_fundadores_ativos(cur)
-    resto = max(0, VAGAS_MAX - usados)
+    resto_sistema = max(0, VAGAS_MAX - usados)
+    resto_divulgadas = max(0, VAGAS_DIVULGADAS - usados)
     return {
-        "vagas_max": VAGAS_MAX,
+        # Campos públicos (landing): meta divulgada.
+        "vagas_max": VAGAS_DIVULGADAS,
         "vagas_usadas": usados,
-        "vagas_restantes": resto,
-        "aberto": resto > 0,
+        "vagas_restantes": resto_divulgadas,
+        # Teto operacional do sistema (aceita até VAGAS_MAX).
+        "vagas_divulgadas": VAGAS_DIVULGADAS,
+        "vagas_sistema_max": VAGAS_MAX,
+        "vagas_sistema_restantes": resto_sistema,
+        "aberto": resto_sistema > 0,
         "plano_hub": PLANO_HUB,
         "slug_vitrine": SLUG_VITRINE,
+        "prazo_ativacao_dias": PRAZO_ATIVACAO_DIAS,
+        "prazo_ativacao_produtos": PRAZO_ATIVACAO_PRODUTOS,
+        "texto_prazo_ativacao": TEXTO_PRAZO_ATIVACAO,
     }
+
+
+def contar_revendedores_ativos(cur) -> int:
+    """Vendedores (e híbridos) com conta ativa na rede."""
+    cur.execute(
+        """
+        SELECT COUNT(*)::int
+          FROM tbl_tenant
+         WHERE tipo_negocio IN ('vendedor', 'hibrido')
+           AND COALESCE(ativo, TRUE) = TRUE
+        """
+    )
+    row = cur.fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def texto_revendedores_rede(cur, *, cache_segundos: int = 3600) -> dict[str, Any]:
+    """Número real de revendedores, arredondado para baixo na centena (cache 1 h)."""
+    agora = time.time()
+    if (
+        _cache_revendedores.get("texto")
+        and agora - float(_cache_revendedores.get("em") or 0) < cache_segundos
+    ):
+        return {
+            "total": int(_cache_revendedores["total"]),
+            "arredondado": int(_cache_revendedores["arredondado"]),
+            "texto": str(_cache_revendedores["texto"]),
+        }
+    total = contar_revendedores_ativos(cur)
+    if total >= 100:
+        arred = (total // 100) * 100
+        num = f"{arred:,}".replace(",", ".")
+        texto = f"Mais de {num} revendedores cadastrados na rede"
+    elif total > 0:
+        arred = total
+        texto = f"Mais de {total} revendedores cadastrados na rede"
+    else:
+        arred = 0
+        texto = "Revendedores cadastrados na rede"
+    _cache_revendedores.update(
+        {"em": agora, "total": total, "arredondado": arred, "texto": texto}
+    )
+    return {"total": total, "arredondado": arred, "texto": texto}
 
 
 def prazo_ativacao_fundador(
@@ -233,6 +290,7 @@ def atribuir_fundador(
     forcar: bool = False,
     sistema_erp: str | None = None,
     obs: str | None = None,
+    whatsapp: str | None = None,
 ) -> dict[str, Any]:
     """Marca tenant como Fundador ativo (limites = Hub). Reserva vaga se houver."""
     from sistema.planos.limites import eh_conta_teste_fornecedor
@@ -271,9 +329,31 @@ def atribuir_fundador(
     if not forcar and not programa_aberto(cur):
         return {
             "ok": False,
-            "message": "Programa Fornecedor Fundador esgotou as 10 vagas.",
+            "message": f"Programa Fornecedor Fundador esgotou as {VAGAS_MAX} vagas do sistema.",
             "vagas_restantes": 0,
         }
+
+    wa = "".join(ch for ch in str(whatsapp or "") if ch.isdigit())
+    if len(wa) < 10:
+        wa = contato_whatsapp_dono(cur, tid)
+    if len(wa) < 10:
+        return {
+            "ok": False,
+            "message": (
+                "O dono desta conta não tem WhatsApp cadastrado. "
+                "Peça para preencher em Meu perfil (ou informe o telefone comercial do tenant) "
+                "antes de ativar o Fundador."
+            ),
+        }
+    # Garante fallback no tenant para próximas leituras (cadastro / manutenção).
+    cur.execute(
+        """
+        UPDATE tbl_tenant
+        SET telefone_comercial = COALESCE(NULLIF(TRIM(telefone_comercial), ''), %s)
+        WHERE id = %s
+        """,
+        (wa, tid),
+    )
 
     erp = (sistema_erp or "").strip() or None
     nota = (obs or "").strip() or None
@@ -387,6 +467,7 @@ def tentar_reservar_no_cadastro(
     id_tenant: int,
     *,
     sistema_erp: str | None = None,
+    whatsapp: str | None = None,
 ) -> dict[str, Any]:
     """Chamado no cadastro de fornecedor: reserva vaga se ainda houver."""
     if not programa_aberto(cur):
@@ -402,7 +483,13 @@ def tentar_reservar_no_cadastro(
             "message": "Vagas esgotadas — conta no plano Explorar.",
             "vagas_restantes": 0,
         }
-    res = atribuir_fundador(cur, id_tenant, sistema_erp=sistema_erp, obs="Reserva no cadastro")
+    res = atribuir_fundador(
+        cur,
+        id_tenant,
+        sistema_erp=sistema_erp,
+        obs="Reserva no cadastro",
+        whatsapp=whatsapp,
+    )
     res["reservado"] = bool(res.get("ok"))
     return res
 
@@ -440,26 +527,90 @@ def listar_candidatos_fundador(cur) -> list[dict[str, Any]]:
     return out
 
 
+def _whatsapp_dono_sql() -> str:
+    """WhatsApp do dono (preferindo vínculo ativo) com fallback no telefone comercial do tenant."""
+    return """
+        COALESCE(
+          NULLIF(TRIM((
+            SELECT u.whatsapp
+            FROM tbl_usuario_tenant ut
+            JOIN tbl_usuario u ON u.id = ut.id_usuario
+            JOIN tbl_perfil pf ON pf.id = ut.id_perfil
+            WHERE ut.id_tenant = t.id
+              AND LOWER(COALESCE(pf.codigo, '')) = 'dono'
+            ORDER BY ut.ativo DESC NULLS LAST, ut.id
+            LIMIT 1
+          )), ''),
+          NULLIF(TRIM(COALESCE(t.telefone_comercial, '')), '')
+        )
+    """
+
+
+def contato_whatsapp_dono(cur, id_tenant: int) -> str:
+    """Retorna só dígitos do WhatsApp do dono (ou telefone comercial), se houver."""
+    cur.execute(
+        f"""
+        SELECT {_whatsapp_dono_sql()}
+        FROM tbl_tenant t
+        WHERE t.id = %s
+        """,
+        (int(id_tenant),),
+    )
+    row = cur.fetchone()
+    raw = (row[0] if row else "") or ""
+    return "".join(ch for ch in str(raw) if ch.isdigit())
+
+
 def listar_fundadores(cur) -> list[dict[str, Any]]:
     garantir_colunas_fundador(cur)
+    from core.pedidos.servico import col_status_vendedor
+
+    col_st = col_status_vendedor(cur)
+    wa_sql = _whatsapp_dono_sql()
     cur.execute(
-        """
+        f"""
         SELECT t.id, t.nome, t.slug, t.documento, t.ativo, t.plano,
                t.fornecedor_fundador_ativo, t.sistema_erp, t.fornecedor_fundador_em,
                t.fornecedor_fundador_obs, t.criado_em,
                (SELECT COUNT(*)::int FROM tbl_produto p
                 WHERE p.id_tenant = t.id AND COALESCE(p.publicado, FALSE) = TRUE) AS produtos_pub,
                (SELECT COUNT(*)::int FROM tbl_produto p WHERE p.id_tenant = t.id) AS produtos_total,
+               (SELECT COUNT(*)::int FROM tbl_pedido ped
+                WHERE ped.id_tenant_fornecedor = t.id
+                  AND COALESCE(ped.{col_st}, '') NOT IN ('rascunho', 'cancelado')
+               ) AS pedidos_qtd,
+               (SELECT MAX(ped.criado_em) FROM tbl_pedido ped
+                WHERE ped.id_tenant_fornecedor = t.id
+                  AND COALESCE(ped.{col_st}, '') NOT IN ('rascunho', 'cancelado')
+               ) AS ultimo_pedido_em,
                (SELECT u.email FROM tbl_usuario_tenant ut
                 JOIN tbl_usuario u ON u.id = ut.id_usuario
-                JOIN tbl_perfil pf ON pf.id = ut.id_perfil AND pf.codigo = 'dono'
-                WHERE ut.id_tenant = t.id AND ut.ativo = TRUE
-                ORDER BY ut.id LIMIT 1) AS email_dono,
-               (SELECT u.whatsapp FROM tbl_usuario_tenant ut
-                JOIN tbl_usuario u ON u.id = ut.id_usuario
-                JOIN tbl_perfil pf ON pf.id = ut.id_perfil AND pf.codigo = 'dono'
-                WHERE ut.id_tenant = t.id AND ut.ativo = TRUE
-                ORDER BY ut.id LIMIT 1) AS whatsapp_dono
+                JOIN tbl_perfil pf ON pf.id = ut.id_perfil
+                WHERE ut.id_tenant = t.id
+                  AND LOWER(COALESCE(pf.codigo, '')) = 'dono'
+                ORDER BY ut.ativo DESC NULLS LAST, ut.id
+                LIMIT 1) AS email_dono,
+               ({wa_sql}) AS whatsapp_dono,
+               (SELECT COUNT(*)::int FROM tbl_vinculo_vendedor_fornecedor v
+                WHERE v.id_tenant_fornecedor = t.id AND v.status = 'aguardando'
+               ) AS vendedores_aguardando,
+               (SELECT COUNT(*)::int FROM tbl_vinculo_vendedor_fornecedor v
+                WHERE v.id_tenant_fornecedor = t.id AND v.status = 'ativo'
+               ) AS vendedores_conectados,
+               (SELECT COUNT(DISTINCT ped.id_tenant_vendedor)::int FROM tbl_pedido ped
+                WHERE ped.id_tenant_fornecedor = t.id
+                  AND ped.id_tenant_vendedor IS NOT NULL
+                  AND COALESCE(ped.{col_st}, '') NOT IN ('rascunho', 'cancelado')
+               ) AS vendedores_com_pedidos,
+               (SELECT COALESCE(
+                         NULLIF(TRIM(tp.nome_fantasia), ''),
+                         NULLIF(TRIM(tp.nome), ''),
+                         ''
+                       )
+                FROM tbl_comissao_indicacao i
+                JOIN tbl_tenant tp ON tp.id = i.id_tenant_pai
+                WHERE i.id_tenant_indicado = t.id
+                LIMIT 1) AS indicado_por_nome
         FROM tbl_tenant t
         WHERE t.eh_fornecedor_fundador = TRUE
           AND t.tipo_negocio IN ('fornecedor', 'hibrido')
@@ -468,6 +619,9 @@ def listar_fundadores(cur) -> list[dict[str, Any]]:
     )
     out = []
     for r in cur.fetchall():
+        pub = int(r[11] or 0)
+        fund_em = r[8]
+        prazo = prazo_ativacao_fundador(fund_em, pub)
         out.append(
             {
                 "id": r[0],
@@ -478,13 +632,23 @@ def listar_fundadores(cur) -> list[dict[str, Any]]:
                 "plano": r[5],
                 "fornecedor_fundador_ativo": bool(r[6]),
                 "sistema_erp": r[7] or "",
-                "fornecedor_fundador_em": r[8].isoformat() if r[8] else None,
+                "fornecedor_fundador_em": fund_em.isoformat() if fund_em else None,
                 "fornecedor_fundador_obs": r[9] or "",
                 "criado_em": r[10].isoformat() if r[10] else None,
-                "produtos_publicados": int(r[11] or 0),
+                "produtos_publicados": pub,
                 "produtos_total": int(r[12] or 0),
-                "email": r[13] or "",
-                "whatsapp": r[14] or "",
+                "pedidos_qtd": int(r[13] or 0),
+                "ultimo_pedido_em": r[14].isoformat() if r[14] else None,
+                "email": r[15] or "",
+                "whatsapp": r[16] or "",
+                "vendedores_aguardando": int(r[17] or 0),
+                "vendedores_conectados": int(r[18] or 0),
+                "vendedores_com_pedidos": int(r[19] or 0),
+                "indicado_por": (r[20] or "").strip() if len(r) > 20 and r[20] else "",
+                "prazo_ativacao": prazo.get("prazo_em"),
+                "prazo_ativacao_rotulo": prazo.get("prazo_rotulo"),
+                "prazo_ativacao_cor": prazo.get("prazo_cor"),
+                "prazo_ativacao_dias_restantes": prazo.get("dias_restantes"),
             }
         )
     return out
@@ -526,7 +690,7 @@ def plano_fundador_vitrine() -> dict[str, Any]:
         "slug": SLUG_VITRINE,
         "nome": "Fornecedor Fundador",
         "preco_mensal": 0,
-        "destaque": "Vitalício · 10 vagas · acesso Hub completo",
+        "destaque": f"Vitalício · {VAGAS_DIVULGADAS} vagas · acesso Hub completo",
         "featured": True,
         "tag": "Programa fundador",
         "cta_gratis": True,

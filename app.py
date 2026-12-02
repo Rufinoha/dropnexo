@@ -1,8 +1,5 @@
-"""DropNexo — bootstrap Flask: dotenv, app, registro de APIs e módulos."""
-from __future__ import annotations
-
-import importlib
 import os
+import importlib
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -10,13 +7,24 @@ from dotenv import load_dotenv
 from flask import Flask, request
 from flask.json.provider import DefaultJSONProvider
 
-from global_utils import init_app as global_init
-from global_utils import is_modo_producao, registrar_templates_modulos
+from api.bling.srotas_bling import init_app as api_bling_init
+from api.olist.srotas_olist import init_app as api_olist_init
+from api.mercadopago.srotas_mercadopago import init_app as api_mercadopago_init
+from api.pix_manual.srotas_pix_manual import init_app as api_pix_manual_init
+from api.melhor_envio.srotas_melhor_envio import init_app as api_melhor_envio_init
+from api.mercado_livre.srotas_mercado_livre import init_app as api_mercado_livre_init
+from api.mercado_livre.srotas_ml_importar import init_app as api_ml_importar_init
+from api.tiktok.srotas_tiktok import init_app as api_tiktok_init
+from api.amazon.srotas_amazon import init_app as api_amazon_init
+from api.api_externa.srotas_api_externa import init_app as api_api_externa_init
+from api.assistente.srotas_assistente import init_app as api_assistente_init
+from api.brevo.srotas_brevo import init_app as api_brevo_init
+from api.efi.srotas_efi import init_app as api_efi_init
+from api.whatsapp.srotas_whatsapp import init_app as api_whatsapp_init
+from global_utils import init_app as global_init, registrar_templates_modulos
 from sistema.acesso.srotas import init_app as acesso_init
 
 load_dotenv()
-
-ROOT = Path(__file__).resolve().parent
 
 
 class DNJSONProvider(DefaultJSONProvider):
@@ -30,14 +38,13 @@ class DNJSONProvider(DefaultJSONProvider):
         return super().default(o)
 
 
-def registrar_srotas(app: Flask, *pastas: str) -> None:
-    """Descobre srotas_*.py com init_app (padrão Flask / DropNexo)."""
-    for pasta in pastas:
-        base = ROOT / pasta
-        if not base.is_dir():
-            continue
-        for arquivo in sorted(base.rglob("srotas_*.py")):
-            mod_name = ".".join(arquivo.relative_to(ROOT).with_suffix("").parts)
+def registrar_modulos(app: Flask) -> None:
+    raiz = Path(__file__).resolve().parent
+    for pasta in ("fornecedor", "vendedor", "armazem", "sistema"):
+        for arquivo in sorted((raiz / pasta).rglob("srotas_*.py")):
+            if "mesmonome" in arquivo.name:
+                continue
+            mod_name = ".".join(arquivo.relative_to(raiz).with_suffix("").parts)
             mod = importlib.import_module(mod_name)
             init = getattr(mod, "init_app", None)
             if callable(init):
@@ -46,6 +53,7 @@ def registrar_srotas(app: Flask, *pastas: str) -> None:
 
 app = Flask(__name__)
 app.json = DNJSONProvider(app)
+
 app.secret_key = os.getenv("SECRET_KEY", "troque-esta-chave-no-env")
 app.config["SESSION_COOKIE_NAME"] = os.getenv("SESSION_COOKIE_NAME", "dropnexo_session")
 
@@ -58,16 +66,28 @@ def _cache_static_imge(resp):
     return resp
 
 
-# Ordem: auth/shell → globais → integrações (api/) → módulos de negócio
 acesso_init(app)
 global_init(app)
-registrar_srotas(app, "api")
-registrar_srotas(app, "fornecedor", "vendedor", "armazem", "sistema")
+api_brevo_init(app)
+api_whatsapp_init(app)
+api_efi_init(app)
+api_bling_init(app)
+api_olist_init(app)
+api_mercadopago_init(app)
+api_pix_manual_init(app)
+api_melhor_envio_init(app)
+api_mercado_livre_init(app)
+api_ml_importar_init(app)
+api_tiktok_init(app)
+api_amazon_init(app)
+api_api_externa_init(app)
+api_assistente_init(app)
+registrar_modulos(app)
 registrar_templates_modulos(app)
 
 
 if __name__ == "__main__":
-    modo_producao = is_modo_producao()
+    modo_producao = os.getenv("MODO_PRODUCAO", "false").lower() == "true"
     porta = int(os.getenv("PORTA", "5260"))
     app.run(
         host="0.0.0.0" if modo_producao else "127.0.0.1",

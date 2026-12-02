@@ -36,9 +36,16 @@
     tabs: document.getElementById("cfgmt_tabs"),
     paneDash: document.getElementById("cfgmt_pane_dashboard"),
     paneTenants: document.getElementById("cfgmt_pane_tenants"),
+    paneReativacao: document.getElementById("cfgmt_pane_reativacao"),
     paneFundador: document.getElementById("cfgmt_pane_fundador"),
+    reativacaoLista: document.getElementById("cfgmt_reativacao_lista"),
+    reativacaoHint: document.getElementById("cfgmt_reativacao_hint"),
+    btnRefreshReativacao: document.getElementById("cfgmt_btnRefreshReativacao"),
+    btnTestarEmailReativacao: document.getElementById("cfgmt_btnTestarEmailReativacao"),
     fundadorLista: document.getElementById("cfgmt_fundador_lista"),
     fundadorStatus: document.getElementById("cfgmt_fundador_status"),
+    filtroFase: document.getElementById("cfgmt_filtroFase"),
+    filtroNaoIndicados: document.getElementById("cfgmt_filtroNaoIndicados"),
     btnMigrarForn: document.getElementById("cfgmt_btnMigrarForn"),
     btnTestarEmail: document.getElementById("cfgmt_btnTestarEmail"),
     migrarBox: document.getElementById("cfgmt_migrar_box"),
@@ -48,6 +55,19 @@
     btnMigrarCancelar: document.getElementById("cfgmt_btnMigrarCancelar"),
   };
   if (!el.lista) return;
+
+  let fundadorItensCache = [];
+  let fundadorFasesCache = [];
+  const FASE_CLS = {
+    cadastrado: "is-fase-cadastrado",
+    boas_vindas: "is-fase-boas",
+    cadastrando: "is-fase-cadastrando",
+    lembrete: "is-fase-lembrete",
+    ativo: "is-fase-ativo",
+    eh_vendedor: "is-fase-vendedor",
+    sem_resposta: "is-fase-sem",
+    desistiu: "is-fase-desistiu",
+  };
 
   let tenantsCarregados = false;
   let metricasCarregadas = false;
@@ -65,13 +85,365 @@
     Chart.register(ChartDataLabels);
   }
 
+  function fecharMenusAcoes() {
+    document.querySelectorAll(".CfgMt_MenuLista").forEach((n) => n.remove());
+  }
+  const fecharMenusReativacao = fecharMenusAcoes;
+
+  function posicionarMenuAcoes(btn, box) {
+    document.body.appendChild(box);
+    const r = btn.getBoundingClientRect();
+    box.style.top = r.bottom + 4 + "px";
+    box.style.left = Math.max(8, r.right - box.offsetWidth) + "px";
+  }
+
+  function abrirMenuReativacao(btn) {
+    fecharMenusAcoes();
+    const id = btn.getAttribute("data-id");
+    const nome = btn.getAttribute("data-nome") || "";
+    const box = document.createElement("div");
+    box.className = "CfgMt_MenuLista";
+    const item = document.createElement("button");
+    item.type = "button";
+    item.textContent = "Reativar conta";
+    item.addEventListener("click", async () => {
+      fecharMenusAcoes();
+      await aprovarReativacao(+id, nome);
+    });
+    box.appendChild(item);
+    posicionarMenuAcoes(btn, box);
+  }
+
+  function abrirMenuFundador(btn) {
+    fecharMenusAcoes();
+    const id = parseInt(btn.getAttribute("data-id") || "0", 10);
+    const nome = btn.getAttribute("data-nome") || "";
+    const ativo = btn.getAttribute("data-ativo") === "1";
+    const faseAtual = btn.getAttribute("data-fase") || "";
+    const box = document.createElement("div");
+    box.className = "CfgMt_MenuLista";
+
+    const addItem = (label, fn, cls) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      if (cls) b.className = cls;
+      b.textContent = label;
+      b.addEventListener("click", async () => {
+        fecharMenusAcoes();
+        try {
+          await fn();
+        } catch (err) {
+          await Swal.fire({
+            icon: "error",
+            title: "Erro",
+            text: err.message || "Erro",
+            confirmButtonColor: "#021F81",
+          });
+        }
+      });
+      box.appendChild(b);
+    };
+
+    addItem("Mudar fase", () => mudarFaseFundador(id, nome, faseAtual));
+    addItem("Registrar contato", () => registrarContatoFundador(id, nome, faseAtual));
+    addItem("Ver histórico", () => verHistoricoFundador(id, nome));
+
+    addItem(ativo ? "Desativar" : "Ativar", async () => {
+      const j = await toggleFundador(id, !ativo);
+      if (j?.cancelled) return;
+      await carregarFundadores();
+      if (!ativo) {
+        await Swal.fire({
+          icon: "success",
+          title: "Fundador ativado",
+          text: j?.email?.ok ? j.email.message : j?.message || "Benefício liberado.",
+          confirmButtonColor: "#021F81",
+        });
+      }
+    });
+
+    addItem(
+      "Excluir do programa",
+      async () => {
+        const j = await excluirDoPrograma(id, nome);
+        if (j?.cancelled) return;
+        await carregarFundadores();
+        await Swal.fire({
+          icon: "success",
+          title: "Fora do programa",
+          text: j.message || "A conta saiu do Fornecedor Fundador.",
+          confirmButtonColor: "#021F81",
+        });
+      },
+      "is-danger"
+    );
+
+    posicionarMenuAcoes(btn, box);
+  }
+
+  function opcoesFaseHtml(selecionada) {
+    const opts = ['<option value="">— Sem fase —</option>'].concat(
+      fundadorFasesCache.map(
+        (f) =>
+          `<option value="${esc(f.id)}"${f.id === selecionada ? " selected" : ""}>${esc(f.rotulo)}</option>`
+      )
+    );
+    return opts.join("");
+  }
+
+  async function mudarFaseFundador(id, nome, faseAtual) {
+    const ask = await Swal.fire({
+      title: "Mudar fase",
+      html:
+        `<p style="margin:0 0 10px;text-align:left">Fornecedor: <strong>${esc(nome)}</strong></p>` +
+        `<label style="display:block;text-align:left;font-size:0.85rem;margin-bottom:4px">Nova fase</label>` +
+        `<select id="sw_fase" class="swal2-select" style="width:100%">${opcoesFaseHtml(faseAtual)}</select>` +
+        `<label style="display:block;text-align:left;font-size:0.85rem;margin:10px 0 4px">Motivo (opcional)</label>` +
+        `<input id="sw_motivo" class="swal2-input" style="width:100%;margin:0" maxlength="500" placeholder="Ex.: Enviamos boas-vindas" />`,
+      showCancelButton: true,
+      confirmButtonText: "Salvar",
+      cancelButtonText: "Cancelar",
+      confirmButtonColor: "#021F81",
+      preConfirm: () => ({
+        fase: document.getElementById("sw_fase")?.value || "",
+        motivo: document.getElementById("sw_motivo")?.value || "",
+      }),
+    });
+    if (!ask.isConfirmed) return;
+    const r = await fetch(BASE + "/fundador/fase", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ id, fase: ask.value.fase || null, motivo: ask.value.motivo }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Falha ao mudar a fase.");
+    await carregarFundadores();
+  }
+
+  async function registrarContatoFundador(id, nome, faseAtual) {
+    const ask = await Swal.fire({
+      title: "Registrar contato",
+      html:
+        `<p style="margin:0 0 10px;text-align:left">Fornecedor: <strong>${esc(nome)}</strong></p>` +
+        `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;text-align:left">` +
+        `<div><label style="font-size:0.85rem">Canal</label>` +
+        `<select id="sw_canal" class="swal2-select" style="width:100%"><option value="whatsapp">WhatsApp</option><option value="email">E-mail</option><option value="telefone">Telefone</option><option value="outro">Outro</option></select></div>` +
+        `<div><label style="font-size:0.85rem">Direção</label>` +
+        `<select id="sw_dir" class="swal2-select" style="width:100%"><option value="enviado">Enviado</option><option value="recebido">Recebido</option></select></div>` +
+        `</div>` +
+        `<label style="display:block;text-align:left;font-size:0.85rem;margin:10px 0 4px">Resumo (até 500)</label>` +
+        `<textarea id="sw_resumo" class="swal2-textarea" style="width:100%;margin:0" maxlength="500" rows="3" placeholder="Ex.: Pedimos para publicar os primeiros produtos"></textarea>` +
+        `<label style="display:block;text-align:left;font-size:0.85rem;margin:10px 0 4px">Nova fase (opcional)</label>` +
+        `<select id="sw_fase_apos" class="swal2-select" style="width:100%">${opcoesFaseHtml(faseAtual)}</select>`,
+      showCancelButton: true,
+      confirmButtonText: "Registrar",
+      cancelButtonText: "Cancelar",
+      confirmButtonColor: "#021F81",
+      preConfirm: () => {
+        const resumo = (document.getElementById("sw_resumo")?.value || "").trim();
+        if (!resumo) {
+          Swal.showValidationMessage("Informe o resumo do contato.");
+          return false;
+        }
+        return {
+          canal: document.getElementById("sw_canal")?.value || "whatsapp",
+          direcao: document.getElementById("sw_dir")?.value || "enviado",
+          resumo,
+          fase_apos: document.getElementById("sw_fase_apos")?.value || null,
+        };
+      },
+    });
+    if (!ask.isConfirmed) return;
+    const r = await fetch(BASE + "/fundador/contato", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ id, ...ask.value }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Falha ao registrar o contato.");
+    await carregarFundadores();
+  }
+
+  async function verHistoricoFundador(id, nome) {
+    Swal.fire({ title: "Carregando…", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    const r = await fetch(BASE + `/fundador/${id}/contatos`, { credentials: "same-origin" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(j.message || "Falha ao carregar o histórico.");
+    const itens = j.itens || [];
+    const lista = itens.length
+      ? `<ul class="CfgMt_HistList">${itens
+          .map((c) => {
+            const quando = formatarDataHora(c.criado_em);
+            const fase = c.fase_apos_rotulo || c.fase_apos || "";
+            return `<li>
+              <div class="CfgMt_HistMeta">${esc(quando)} · ${esc(c.canal)} · ${esc(c.direcao)}${fase ? ` → ${esc(fase)}` : ""}</div>
+              <div class="CfgMt_HistResumo">${esc(c.resumo)}</div>
+              <div class="CfgMt_HistAutor">${esc(c.autor || "—")}</div>
+            </li>`;
+          })
+          .join("")}</ul>`
+      : `<p style="margin:0;color:#64748b">Nenhum contato registrado.</p>`;
+    await Swal.fire({
+      title: "Histórico de contatos",
+      html: `<p style="margin:0 0 12px;text-align:left"><strong>${esc(nome)}</strong></p>${lista}`,
+      width: 560,
+      confirmButtonText: "Fechar",
+      confirmButtonColor: "#021F81",
+    });
+  }
+
+  function badgeStatusReativacao(status, label) {
+    const st = (status || "").toLowerCase();
+    const cls =
+      st === "ativa" || st === "reativada"
+        ? "CfgMt_StatusBadge is-ok"
+        : st === "aguardando"
+          ? "CfgMt_StatusBadge is-wait"
+          : "CfgMt_StatusBadge";
+    return `<span class="${cls}">${esc(label || status || "—")}</span>`;
+  }
+
+  async function carregarReativacoes() {
+    if (!el.reativacaoLista) return;
+    el.reativacaoLista.innerHTML = '<tr><td colspan="8">Carregando…</td></tr>';
+    const histEl = document.getElementById("cfgmt_reativacao_historico");
+    const histHint = document.getElementById("cfgmt_reativacao_hist_hint");
+    if (histEl) histEl.innerHTML = '<tr><td colspan="8">Carregando…</td></tr>';
+    try {
+      const r = await fetch(BASE + "/reativacoes", { credentials: "same-origin" });
+      const j = await r.json();
+      if (!j.success) throw new Error(j.message || "Erro");
+      const itens = j.itens || [];
+      const historico = j.historico || [];
+      if (el.reativacaoHint) {
+        el.reativacaoHint.textContent = itens.length
+          ? `${itens.length} solicitação(ões) aguardando análise`
+          : "Nenhuma solicitação pendente.";
+      }
+      if (!itens.length) {
+        el.reativacaoLista.innerHTML =
+          '<tr><td colspan="8">Nenhuma solicitação de reativação.</td></tr>';
+      } else {
+        el.reativacaoLista.innerHTML = itens
+          .map(
+            (t) => `<tr>
+            <td>${t.id_tenant}</td>
+            <td><strong>${esc(t.nome)}</strong><div class="CfgMt_Muted">${esc(t.slug || "")}</div></td>
+            <td>${esc(t.tipo_negocio || "—")}</td>
+            <td>${badgeStatusReativacao(t.status || "aguardando", t.status_label || "Aguardando análise")}</td>
+            <td>${esc(t.encerrada_br || "—")}</td>
+            <td>${esc(t.solicitada_br || "—")}</td>
+            <td>${esc(t.solicitante_nome || "—")}<div class="CfgMt_Muted">${esc(t.solicitante_email || "")}</div></td>
+            <td>
+              <button type="button" class="CfgMt_MenuBtn" data-id="${t.id_tenant}" data-nome="${esc(t.nome)}" aria-label="Ações">⋮</button>
+            </td>
+          </tr>`
+          )
+          .join("");
+        el.reativacaoLista.querySelectorAll(".CfgMt_MenuBtn").forEach((btn) => {
+          btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            abrirMenuReativacao(btn);
+          });
+        });
+      }
+      if (histHint) {
+        histHint.textContent = historico.length
+          ? `${historico.length} reativação(ões) recentes`
+          : "Nenhuma conta reativada ainda.";
+      }
+      if (histEl) {
+        if (!historico.length) {
+          histEl.innerHTML = '<tr><td colspan="8">Nenhuma reativação no histórico.</td></tr>';
+        } else {
+          histEl.innerHTML = historico
+            .map(
+              (t) => `<tr>
+              <td>${t.id_tenant}</td>
+              <td><strong>${esc(t.nome)}</strong><div class="CfgMt_Muted">${esc(t.slug || "")}</div></td>
+              <td>${esc(t.tipo_negocio || "—")}</td>
+              <td>${badgeStatusReativacao(t.status || "ativa", t.status_label || "Ativa")}</td>
+              <td>${esc(t.solicitada_br || "—")}</td>
+              <td>${esc(t.reativada_br || "—")}</td>
+              <td>${esc(t.solicitante_nome || "—")}<div class="CfgMt_Muted">${esc(t.solicitante_email || "")}</div></td>
+              <td>${esc(t.admin_nome || "—")}</td>
+            </tr>`
+            )
+            .join("");
+        }
+      }
+    } catch (err) {
+      el.reativacaoLista.innerHTML = `<tr><td colspan="8">${esc(err.message || "Erro")}</td></tr>`;
+      if (histEl) histEl.innerHTML = `<tr><td colspan="8">${esc(err.message || "Erro")}</td></tr>`;
+    }
+  }
+
+  async function aprovarReativacao(id, nome) {
+    const ask = await Swal.fire({
+      icon: "question",
+      title: "Reativar conta?",
+      html: `<p style="margin:0">A conta <strong>${esc(nome)}</strong> (ID ${id}) volta a ficar <strong>ativa</strong>. O pedido sai da fila e entra no histórico. Enviamos e-mail com o cupom <strong>REATIVA30</strong>.</p>`,
+      showCancelButton: true,
+      confirmButtonText: "Reativar conta",
+      cancelButtonText: "Voltar",
+      confirmButtonColor: "#021F81",
+      cancelButtonColor: "#64748b",
+      showLoaderOnConfirm: true,
+      allowOutsideClick: () => !Swal.isLoading(),
+      preConfirm: async () => {
+        try {
+          const r = await fetch(BASE + "/reativacoes/" + id + "/aprovar", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { Accept: "application/json" },
+          });
+          let j = {};
+          try {
+            j = await r.json();
+          } catch (_) {
+            j = { success: false, message: "Resposta inválida do servidor." };
+          }
+          if (!r.ok || !j.success) {
+            Swal.showValidationMessage(j.message || `Falha HTTP ${r.status}`);
+            return false;
+          }
+          return j;
+        } catch (err) {
+          Swal.showValidationMessage(err.message || "Falha de rede ao reativar.");
+          return false;
+        }
+      },
+    });
+    if (!ask.isConfirmed || !ask.value) {
+      await carregarReativacoes();
+      return;
+    }
+    const j = ask.value;
+    const emailLinha = j.email_ok
+      ? `E-mail enviado para <strong>${esc(j.email || "")}</strong>.`
+      : j.email
+        ? `Conta ativa, mas o e-mail não saiu: ${esc(j.message || "falha no envio")}.`
+        : "Conta ativa. Sem e-mail do titular.";
+    await Swal.fire({
+      icon: "success",
+      title: "Conta ativa",
+      html: `<p style="margin:0 0 .5rem;text-align:left">${esc(j.message || "Conta reativada.")}</p>
+        <p style="margin:0;text-align:left;color:#64748b;font-size:.92rem">${emailLinha}</p>`,
+      confirmButtonColor: "#021F81",
+    });
+    await carregarReativacoes();
+  }
+
   function ativarAba(tab) {
-    const id = ["tenants", "fundador"].includes(tab) ? tab : "dashboard";
+    const id = ["tenants", "fundador", "reativacao"].includes(tab) ? tab : "dashboard";
     el.tabs?.querySelectorAll(".CfgMt_Tab").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.cfgmtTab === id);
     });
     if (el.paneDash) el.paneDash.hidden = id !== "dashboard";
     if (el.paneTenants) el.paneTenants.hidden = id !== "tenants";
+    if (el.paneReativacao) el.paneReativacao.hidden = id !== "reativacao";
     if (el.paneFundador) el.paneFundador.hidden = id !== "fundador";
     try {
       localStorage.setItem("cfgmt_aba", id);
@@ -86,49 +458,143 @@
       }
     }
     if (id === "tenants" && !tenantsCarregados) carregar();
-    if (id === "fundador") carregarFundadores();
+    if (id === "reativacao") carregarReativacoes();
+    if (id === "fundador") {
+      carregarFundadores();
+      carregarTokenAssistente();
+    }
+  }
+
+  function popularFiltroFase(fases) {
+    if (!el.filtroFase) return;
+    const atual = el.filtroFase.value || "";
+    el.filtroFase.innerHTML =
+      '<option value="">Todas</option>' +
+      (fases || [])
+        .map((f) => `<option value="${esc(f.id)}">${esc(f.rotulo)}</option>`)
+        .join("");
+    if (atual) el.filtroFase.value = atual;
+  }
+
+  function badgeFase(fase, rotulo) {
+    if (!fase) return '<span class="CfgMt_FaseBadge is-fase-vazia">—</span>';
+    const cls = FASE_CLS[fase] || "";
+    return `<span class="CfgMt_FaseBadge ${cls}">${esc(rotulo || fase)}</span>`;
+  }
+
+  function celulaUltimoContato(uc) {
+    if (!uc || !uc.criado_em) {
+      return '<div class="CfgMt_ContatoCell"><span class="is-empty">—</span></div>';
+    }
+    const resumo = String(uc.resumo || "").trim();
+    const curto = resumo.length > 48 ? resumo.slice(0, 48) + "…" : resumo;
+    return `<div class="CfgMt_ContatoCell" title="${esc(resumo)}">
+      <strong>${esc(formatarDataCurta(uc.criado_em))}</strong>
+      <span>${esc(curto || "—")}</span>
+    </div>`;
+  }
+
+  function filtrarFundadores(itens) {
+    const fase = (el.filtroFase?.value || "").trim();
+    const soNaoInd = !!el.filtroNaoIndicados?.checked;
+    return (itens || []).filter((t) => {
+      if (fase && (t.fase || "") !== fase) return false;
+      if (soNaoInd && String(t.indicado_por || "").trim()) return false;
+      return true;
+    });
+  }
+
+  function pintarFundadores(itens) {
+    if (!el.fundadorLista) return;
+    const lista = filtrarFundadores(itens);
+    if (!lista.length) {
+      el.fundadorLista.innerHTML =
+        '<tr><td colspan="15">Nenhum Fundador neste filtro.</td></tr>';
+      return;
+    }
+    el.fundadorLista.innerHTML = lista
+      .map((t) => {
+        const ativoProg = !!t.fornecedor_fundador_ativo;
+        const ativo = ativoProg ? "Sim" : "Não";
+        const qtdPed = Number(t.pedidos_qtd || 0);
+        const ultPed = formatarDataCurta(t.ultimo_pedido_em);
+        const celPedidos =
+          qtdPed > 0
+            ? `<div class="CfgMt_PedidosCell"><strong>${qtdPed}</strong><span>${ultPed}</span></div>`
+            : `<div class="CfgMt_PedidosCell"><strong>0</strong><span>—</span></div>`;
+        const indicadoPor = String(t.indicado_por || "").trim();
+        const triagemRot = String(t.triagem_rotulo || "").trim();
+        const extras = [];
+        if (indicadoPor) extras.push(`Indicado por: ${esc(indicadoPor)}`);
+        if (triagemRot) extras.push(`Triagem: ${esc(triagemRot)}`);
+        const titleBits = [t.nome, indicadoPor ? `Indicado por: ${indicadoPor}` : "", triagemRot ? `Triagem: ${triagemRot}` : ""]
+          .filter(Boolean)
+          .join(" · ");
+        const celNome = `<div class="CfgMt_NomeCell" title="${esc(titleBits)}">
+                <strong>${esc(t.nome)}</strong>
+                ${extras.map((x) => `<span>${x}</span>`).join("")}
+              </div>`;
+        return `<tr>
+            <td>${t.id}</td>
+            <td class="is-nome">${celNome}</td>
+            <td class="is-fase">${badgeFase(t.fase, t.fase_rotulo)}</td>
+            <td class="is-contato">${celulaUltimoContato(t.ultimo_contato)}</td>
+            <td class="is-prazo">${celulaPrazo(t)}</td>
+            <td>${formatarDataHora(t.criado_em)}</td>
+            <td>${ativo}</td>
+            <td>${esc(t.sistema_erp || "—")}</td>
+            <td>${t.produtos_publicados ?? 0}</td>
+            <td>${celPedidos}</td>
+            <td>${celulaWhatsapp(t.whatsapp)}</td>
+            <td title="Vendedores aguardando conexão">${t.vendedores_aguardando ?? 0}</td>
+            <td title="Vendedores conectados">${t.vendedores_conectados ?? 0}</td>
+            <td title="Vendedores que já colocaram pedidos">${t.vendedores_com_pedidos ?? 0}</td>
+            <td>
+              <button type="button" class="CfgMt_MenuBtn cfgmt-fundador-menu"
+                data-id="${t.id}" data-nome="${esc(t.nome)}" data-ativo="${ativoProg ? "1" : "0"}"
+                data-fase="${esc(t.fase || "")}"
+                aria-label="Ações">⋮</button>
+            </td>
+          </tr>`;
+      })
+      .join("");
   }
 
   async function carregarFundadores() {
     if (!el.fundadorLista) return;
-    el.fundadorLista.innerHTML = '<tr><td colspan="8">Carregando…</td></tr>';
+    el.fundadorLista.innerHTML = '<tr><td colspan="15">Carregando…</td></tr>';
     try {
       const r = await fetch(BASE + "/fundador", { credentials: "same-origin" });
       const j = await r.json();
       if (!j.success) throw new Error(j.message || "Erro");
       const st = j.status || {};
       if (el.fundadorStatus) {
+        const sistemaMax = st.vagas_sistema_max || st.vagas_max || 15;
+        const divulgadas = st.vagas_divulgadas || st.vagas_max || 15;
+        const restoSistema =
+          st.vagas_sistema_restantes != null ? st.vagas_sistema_restantes : st.vagas_restantes || 0;
         el.fundadorStatus.textContent =
-          `Vagas: ${st.vagas_usadas || 0}/${st.vagas_max || 10} · restantes: ${st.vagas_restantes || 0}`;
+          `Sistema: ${st.vagas_usadas || 0}/${sistemaMax} · restantes: ${restoSistema} · divulgação: ${divulgadas}`;
       }
-      const itens = j.itens || [];
-      if (!itens.length) {
-        el.fundadorLista.innerHTML = '<tr><td colspan="8">Nenhum Fundador cadastrado.</td></tr>';
+      fundadorFasesCache = Array.isArray(j.fases) ? j.fases : [];
+      popularFiltroFase(fundadorFasesCache);
+      fundadorItensCache = j.itens || [];
+      if (!fundadorItensCache.length) {
+        el.fundadorLista.innerHTML = '<tr><td colspan="15">Nenhum Fundador cadastrado.</td></tr>';
         return;
       }
-      el.fundadorLista.innerHTML = itens
-        .map((t) => {
-          const ativo = t.fornecedor_fundador_ativo ? "Sim" : "Não";
-          const btn = t.fornecedor_fundador_ativo
-            ? `<button type="button" class="Cl_BtnCancelar cfgmt-fundador-toggle" data-id="${t.id}" data-ativo="0">Desativar</button>`
-            : `<button type="button" class="Cl_botaoprimario cfgmt-fundador-toggle" data-id="${t.id}" data-ativo="1">Ativar</button>`;
-          const excluir =
-            `<button type="button" class="CfgMt_BtnAcao CfgMt_BtnAcao--del cfgmt-fundador-excluir" data-id="${t.id}" data-nome="${esc(t.nome)}">Excluir</button>`;
-          return `<tr>
-            <td>${t.id}</td>
-            <td class="is-nome" title="${esc(t.nome)}">${esc(t.nome)}</td>
-            <td>${formatarDataHora(t.criado_em)}</td>
-            <td>${ativo}</td>
-            <td>${esc(t.sistema_erp || "—")}</td>
-            <td>${t.produtos_publicados ?? 0}</td>
-            <td>${celulaWhatsapp(t.whatsapp)}</td>
-            <td><div class="CfgMt_FundadorAcoes">${btn}${excluir}</div></td>
-          </tr>`;
-        })
-        .join("");
+      pintarFundadores(fundadorItensCache);
     } catch (err) {
-      el.fundadorLista.innerHTML = `<tr><td colspan="8">${esc(err.message || "Erro")}</td></tr>`;
+      el.fundadorLista.innerHTML = `<tr><td colspan="15">${esc(err.message || "Erro")}</td></tr>`;
     }
+  }
+
+  function celulaPrazo(t) {
+    const rotulo = t.prazo_ativacao_rotulo || "—";
+    const cor = t.prazo_ativacao_cor || "neutro";
+    const pub = t.produtos_publicados ?? 0;
+    const title = `Prazo de ativação · ${pub}/20 produtos publicados`;
+    return `<span class="CfgMt_PrazoBadge is-prazo-${esc(cor)}" title="${esc(title)}">${esc(rotulo)}</span>`;
   }
 
   async function toggleFundador(id, ativo) {
@@ -182,60 +648,11 @@
     return j;
   }
 
-  el.fundadorLista?.addEventListener("click", async (e) => {
-    const sair = e.target.closest(".cfgmt-fundador-excluir");
-    if (sair) {
-      const id = parseInt(sair.dataset.id, 10);
-      sair.disabled = true;
-      try {
-        const j = await excluirDoPrograma(id, sair.dataset.nome || "");
-        if (j?.cancelled) return;
-        await carregarFundadores();
-        await Swal.fire({
-          icon: "success",
-          title: "Fora do programa",
-          text: j.message || "A conta saiu do Fornecedor Fundador.",
-          confirmButtonColor: "#021F81",
-        });
-      } catch (err) {
-        await Swal.fire({
-          icon: "error",
-          title: "Erro",
-          text: err.message || "Erro",
-          confirmButtonColor: "#021F81",
-        });
-      } finally {
-        sair.disabled = false;
-      }
-      return;
-    }
-    const btn = e.target.closest(".cfgmt-fundador-toggle");
+  el.fundadorLista?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".cfgmt-fundador-menu");
     if (!btn) return;
-    const id = parseInt(btn.dataset.id, 10);
-    const ativo = btn.dataset.ativo === "1";
-    btn.disabled = true;
-    try {
-      const j = await toggleFundador(id, ativo);
-      if (j?.cancelled) return;
-      await carregarFundadores();
-      if (ativo) {
-        await Swal.fire({
-          icon: "success",
-          title: "Fundador ativado",
-          text: j?.email?.ok ? j.email.message : j?.message || "Benefício liberado.",
-          confirmButtonColor: "#021F81",
-        });
-      }
-    } catch (err) {
-      await Swal.fire({
-        icon: "error",
-        title: "Erro",
-        text: err.message || "Erro",
-        confirmButtonColor: "#021F81",
-      });
-    } finally {
-      btn.disabled = false;
-    }
+    e.stopPropagation();
+    abrirMenuFundador(btn);
   });
 
   function fecharMigrarBox() {
@@ -280,6 +697,83 @@
       el.migrarSelect.innerHTML = `<option value="">${esc(err.message || "Erro")}</option>`;
     }
   }
+
+  el.filtroFase?.addEventListener("change", () => pintarFundadores(fundadorItensCache));
+  el.filtroNaoIndicados?.addEventListener("change", () => pintarFundadores(fundadorItensCache));
+
+  async function carregarTokenAssistente() {
+    const st = document.getElementById("cfgmt_assistente_status");
+    if (!st) return;
+    try {
+      const r = await fetch(BASE + "/assistente/token", { credentials: "same-origin" });
+      const j = await r.json();
+      if (!j.success) throw new Error(j.message || "Erro");
+      if (j.ativo) {
+        st.textContent = `Ativo: ${j.ativo.token_hint} · criado ${formatarDataHora(j.ativo.criado_em)}`;
+      } else {
+        st.textContent = "Nenhum token ativo. Gere um para o Assistente (mostrado uma vez).";
+      }
+    } catch (err) {
+      st.textContent = err.message || "Falha ao carregar token.";
+    }
+  }
+
+  document.getElementById("cfgmt_btnAssistenteGerar")?.addEventListener("click", async () => {
+    const conf = await Swal.fire({
+      icon: "question",
+      title: "Gerar token do Assistente?",
+      text: "O token anterior será revogado. O novo aparece só agora.",
+      showCancelButton: true,
+      confirmButtonText: "Gerar",
+      cancelButtonText: "Cancelar",
+      confirmButtonColor: "#021F81",
+    });
+    if (!conf.isConfirmed) return;
+    try {
+      const r = await fetch(BASE + "/assistente/token/gerar", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ nome: "Assistente" }),
+      });
+      const j = await r.json();
+      if (!j.success) throw new Error(j.message || "Falha");
+      await Swal.fire({
+        icon: "success",
+        title: "Token gerado",
+        html: `<p style="text-align:left;margin:0 0 8px">Copie e guarde agora:</p>
+               <code style="display:block;text-align:left;word-break:break-all;background:#f1f5f9;padding:10px;border-radius:8px">${esc(j.token || "")}</code>`,
+        confirmButtonColor: "#021F81",
+      });
+      await carregarTokenAssistente();
+    } catch (err) {
+      await Swal.fire({ icon: "error", title: "Erro", text: err.message || "Erro", confirmButtonColor: "#021F81" });
+    }
+  });
+
+  document.getElementById("cfgmt_btnAssistenteRevogar")?.addEventListener("click", async () => {
+    const conf = await Swal.fire({
+      icon: "warning",
+      title: "Revogar token?",
+      showCancelButton: true,
+      confirmButtonText: "Revogar",
+      cancelButtonText: "Cancelar",
+      confirmButtonColor: "#dc2626",
+    });
+    if (!conf.isConfirmed) return;
+    try {
+      const r = await fetch(BASE + "/assistente/token/revogar", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      const j = await r.json();
+      if (!j.success) throw new Error(j.message || "Falha");
+      await carregarTokenAssistente();
+    } catch (err) {
+      await Swal.fire({ icon: "error", title: "Erro", text: err.message || "Erro", confirmButtonColor: "#021F81" });
+    }
+  });
 
   el.btnMigrarForn?.addEventListener("click", () => {
     abrirMigrarBox();
@@ -408,6 +902,17 @@
       `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ` +
       `${pad(d.getHours())}:${pad(d.getMinutes())}`
     );
+  }
+
+  function formatarDataCurta(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) {
+      const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : "—";
+    }
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
   }
 
   function pct(parte, total) {
@@ -1138,6 +1643,52 @@
   el.btnRefresh?.addEventListener("click", () => {
     metricasCarregadas = false;
     carregarMetricas();
+  });
+  el.btnRefreshReativacao?.addEventListener("click", () => carregarReativacoes());
+  el.btnTestarEmailReativacao?.addEventListener("click", async () => {
+    const pendenteId =
+      el.reativacaoLista?.querySelector(".CfgMt_MenuBtn")?.getAttribute("data-id") || null;
+    const conf = await Swal.fire({
+      title: "Testar e-mail?",
+      text: "Envia a prévia de conta reativada para hazael@h74.com.br (não reativa ninguém).",
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonText: "Enviar teste",
+      cancelButtonText: "Cancelar",
+      confirmButtonColor: "#021F81",
+      cancelButtonColor: "#64748b",
+    });
+    if (!conf.isConfirmed) return;
+    el.btnTestarEmailReativacao.disabled = true;
+    try {
+      const r = await fetch(BASE + "/reativacoes/testar-email", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(pendenteId ? { id: +pendenteId } : {}),
+      });
+      const j = await r.json();
+      if (!j.success) throw new Error(j.message || "Falha");
+      await Swal.fire({
+        icon: "success",
+        title: "E-mail enviado",
+        text: j.message || "E-mail teste enviado.",
+        confirmButtonColor: "#021F81",
+      });
+    } catch (err) {
+      await Swal.fire({
+        icon: "error",
+        title: "Erro",
+        text: err.message || "Erro",
+        confirmButtonColor: "#021F81",
+      });
+    } finally {
+      el.btnTestarEmailReativacao.disabled = false;
+    }
+  });
+  document.addEventListener("click", fecharMenusReativacao);
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") fecharMenusReativacao();
   });
   document.getElementById("cfgmt_kpi_pendente")?.addEventListener("click", () => {
     abrirPendenteModal();

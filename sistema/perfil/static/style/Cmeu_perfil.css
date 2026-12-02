@@ -945,6 +945,12 @@
   border-color: #b91c1c !important;
 }
 
+a.mp-cancel-link {
+  display: inline-block;
+  margin-top: 0.35rem;
+  text-decoration: none;
+}
+
 @media (max-width: 800px) {
   .mp-cobranca-grid {
     grid-template-columns: repeat(2, 1fr);
@@ -962,6 +968,15 @@
   min-width: 0;
 }
 
+.mp-form-empresa .mp-input-upper {
+  text-transform: uppercase;
+}
+.mp-form-empresa #emp-nome-hint {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  color: #64748b;
+  line-height: 1.35;
+}
 .mp-form-empresa .mp-tipo-hint {
   margin: 0.25rem 0 0;
   font-size: 0.8rem;

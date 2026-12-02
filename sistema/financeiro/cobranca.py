@@ -15,10 +15,11 @@ from sistema.planos.limites import limites_plano_tenant
 
 log = logging.getLogger(__name__)
 
-# Boleto: libera na emissão; sem pagamento → rebaixa após N dias úteis
-DIAS_UTEIS_GRACA_BOLETO = 7
-# Demais formas (ex.: cartão pendente): dias corridos após vencimento
-DIAS_GRACA_INADIMPLENCIA = DIAS_UTEIS_GRACA_BOLETO
+# Primeiro boleto não libera o plano. Cobrança seguinte mantém o plano.
+# 30 dias após o vencimento sem pagamento: volta ao gratuito e cancela a recorrência.
+DIAS_UTEIS_GRACA_BOLETO = 30
+DIAS_GRACA_INADIMPLENCIA = 30
+DIAS_ATRASO_CANCELA = 30
 PLANOS_PAGOS = ("professional", "scale", "enterprise")
 FORMAS = ("boleto", "pix", "cartao")
 
@@ -87,6 +88,7 @@ STATUS_LABEL = {
     "pago": "Paga",
     "vencido": "Vencida",
     "cancelado": "Cancelada",
+    "bloqueado": "Bloqueada (MED)",
 }
 
 
@@ -170,7 +172,42 @@ def _email_fallback_tenant(cur, id_tenant: int) -> str:
     return ((row[0] if row else "") or "").strip()
 
 
+def garantir_colunas_assinatura(cur) -> None:
+    cur.execute(
+        """
+        ALTER TABLE tbl_tenant_cobranca
+            ADD COLUMN IF NOT EXISTS efi_subscription_id VARCHAR(40),
+            ADD COLUMN IF NOT EXISTS efi_plan_id VARCHAR(40),
+            ADD COLUMN IF NOT EXISTS assinatura_status VARCHAR(20),
+            ADD COLUMN IF NOT EXISTS cancelado_em TIMESTAMP
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tbl_efi_plano_assinatura (
+            id SERIAL PRIMARY KEY,
+            plano_slug VARCHAR(40) NOT NULL,
+            periodicidade VARCHAR(20) NOT NULL,
+            valor_centavos INTEGER NOT NULL,
+            intervalo_meses INTEGER NOT NULL,
+            efi_plan_id VARCHAR(40) NOT NULL,
+            criado_em TIMESTAMP DEFAULT NOW(),
+            UNIQUE (plano_slug, periodicidade, valor_centavos)
+        )
+        """
+    )
+    cur.execute(
+        """
+        ALTER TABLE tbl_fatura
+            ADD COLUMN IF NOT EXISTS nf_caminho TEXT,
+            ADD COLUMN IF NOT EXISTS nf_nome VARCHAR(180),
+            ADD COLUMN IF NOT EXISTS nf_anexado_em TIMESTAMP
+        """
+    )
+
+
 def garantir_cobranca_tenant(cur, id_tenant: int) -> None:
+    garantir_colunas_assinatura(cur)
     cur.execute("SELECT 1 FROM tbl_tenant_cobranca WHERE id_tenant = %s", (id_tenant,))
     if cur.fetchone():
         return
@@ -387,6 +424,74 @@ def fatura_dict(row) -> dict:
     return d
 
 
+def caminho_nf_fatura(cur, id_fatura: int, id_tenant: int | None = None) -> tuple[str, str] | None:
+    """Retorna (caminho_relativo, nome) da NFS-e anexada à fatura paga."""
+    garantir_colunas_assinatura(cur)
+    params: list = [int(id_fatura)]
+    filtro = "id = %s"
+    if id_tenant:
+        filtro += " AND id_tenant = %s"
+        params.append(int(id_tenant))
+    cur.execute(
+        f"""
+        SELECT nf_caminho, nf_nome, status
+        FROM tbl_fatura
+        WHERE {filtro}
+        """,
+        params,
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    if (row[2] or "").strip().lower() != "pago":
+        return None
+    caminho = (row[0] or "").strip()
+    if not caminho:
+        return None
+    return caminho, (row[1] or "nota-fiscal.pdf")[:180]
+
+
+def anexar_nf_fatura(cur, id_fatura: int, *, nf_nome: str, nf_caminho: str) -> dict:
+    """Anexa PDF de NFS-e (emitida fora do Drop) a uma fatura já paga."""
+    garantir_colunas_assinatura(cur)
+    caminho = (nf_caminho or "").strip()
+    nome = (nf_nome or "nota-fiscal.pdf").strip()[:180] or "nota-fiscal.pdf"
+    if not caminho:
+        raise ValueError("Caminho da nota fiscal inválido.")
+    cur.execute(
+        """
+        SELECT id, id_tenant, status
+        FROM tbl_fatura
+        WHERE id = %s
+        """,
+        (int(id_fatura),),
+    )
+    row = cur.fetchone()
+    if not row:
+        raise ValueError("Fatura não encontrada.")
+    if (row[2] or "").strip().lower() != "pago":
+        raise ValueError("Só é possível anexar nota fiscal em cobrança paga.")
+    cur.execute(
+        """
+        UPDATE tbl_fatura
+        SET nf_caminho = %s,
+            nf_nome = %s,
+            nf_anexado_em = NOW(),
+            atualizado_em = NOW()
+        WHERE id = %s AND status = 'pago'
+        """,
+        (caminho, nome, int(id_fatura)),
+    )
+    return {
+        "ok": True,
+        "id_fatura": int(row[0]),
+        "id_tenant": int(row[1]),
+        "nf_nome": nome,
+        "nf_caminho": caminho,
+        "tem_nf": True,
+    }
+
+
 _FATURA_COLS = """
     id, referencia, valor_centavos, status, forma_pagamento, plano_slug,
     link_boleto, codigo_barras, pix_copia_cola, pix_qrcode, link_pagamento,
@@ -496,21 +601,28 @@ def _enviar_email_fatura(
         "pago": f"Pagamento confirmado — fatura {fatura['referencia']} • DropNexo",
         "lembrete": f"Lembrete — fatura {fatura['referencia']} • DropNexo",
     }
+    forma_email = (fatura.get("forma_pagamento") or "").strip().lower()
+    if forma_email == "boleto":
+        texto_emitida = (
+            "Boleto emitido. O plano só é liberado quando o banco confirmar o pagamento. "
+            "Essa confirmação pode levar até 3 dias, conforme o banco em que o boleto foi pago."
+        )
+    else:
+        texto_emitida = (
+            "Fatura emitida. O plano será liberado quando o pagamento for confirmado."
+        )
     mensagens = {
-        "emitida": (
-            f"Sua fatura foi emitida e o plano já está liberado. "
-            f"Confirme o pagamento do boleto em até {DIAS_UTEIS_GRACA_BOLETO} dias úteis para mantê-lo ativo."
-        ),
+        "emitida": texto_emitida,
         "aviso": (
-            f"Sua fatura de boleto ainda não foi paga. Sem confirmação em até {DIAS_UTEIS_GRACA_BOLETO} dias úteis "
-            "após a emissão, o plano volta ao gratuito (Explorar) e as integrações ficam bloqueadas "
-            "(a conexão não é removida)."
+            f"Sua fatura ainda não foi paga. Se continuar em aberto por {DIAS_ATRASO_CANCELA} dias "
+            "depois do vencimento, o plano volta ao gratuito (Explorar), a recorrência é cancelada "
+            "e as integrações ficam bloqueadas (a conexão não é removida)."
         ),
         "rebaixado": (
-            "Sua conta voltou ao plano Explorar por falta de pagamento do boleto. "
+            "Sua conta voltou ao plano Explorar por falta de pagamento e a recorrência foi cancelada. "
             "Integrações permanecem conectadas, mas o acesso e as atualizações ficam bloqueados até assinar novamente."
         ),
-        "pago": "Recebemos o pagamento. Seu plano permanece ativo.",
+        "pago": "Recebemos o pagamento. Seu plano está liberado.",
         "lembrete": (
             "Há uma cobrança em aberto na sua conta. "
             "Se o pagamento já foi feito, desconsidere este lembrete."
@@ -552,6 +664,108 @@ def _enviar_email_fatura(
         return False, None
 
 
+def _intervalo_meses(periodo: str) -> int:
+    return {"mensal": 1, "semestral": 6, "anual": 12}.get((periodo or "").strip().lower(), 1)
+
+
+def _plan_id_assinatura(cur, *, plano_slug: str, periodo: str, valor_centavos: int, nome_plano: str) -> str:
+    intervalo = _intervalo_meses(periodo)
+    cur.execute(
+        """
+        SELECT efi_plan_id FROM tbl_efi_plano_assinatura
+        WHERE plano_slug = %s AND periodicidade = %s AND valor_centavos = %s
+        """,
+        (plano_slug, periodo, int(valor_centavos)),
+    )
+    row = cur.fetchone()
+    if row and row[0]:
+        return str(row[0])
+    from api.efi.efi import criar_plano_assinatura
+
+    nome = f"DropNexo {nome_plano} {periodo} {int(valor_centavos)}"
+    plan_id = criar_plano_assinatura(nome=nome, intervalo_meses=intervalo)
+    cur.execute(
+        """
+        INSERT INTO tbl_efi_plano_assinatura
+            (plano_slug, periodicidade, valor_centavos, intervalo_meses, efi_plan_id)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (plano_slug, periodicidade, valor_centavos) DO UPDATE
+            SET efi_plan_id = EXCLUDED.efi_plan_id
+        RETURNING efi_plan_id
+        """,
+        (plano_slug, periodo, int(valor_centavos), intervalo, plan_id),
+    )
+    return str(cur.fetchone()[0])
+
+
+def _encerrar_assinatura_efi(cur, id_tenant: int) -> None:
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        "SELECT efi_subscription_id, assinatura_status FROM tbl_tenant_cobranca WHERE id_tenant = %s",
+        (id_tenant,),
+    )
+    row = cur.fetchone()
+    if not row or not row[0] or (row[1] or "") == "cancelada":
+        return
+    from api.efi.efi import cancelar_assinatura
+
+    try:
+        cancelar_assinatura(str(row[0]))
+    except Exception:
+        log.exception("Falha ao cancelar assinatura Efí tenant=%s", id_tenant)
+    cur.execute(
+        """
+        UPDATE tbl_tenant_cobranca
+        SET assinatura_status = 'cancelada', cancelado_em = NOW(), atualizado_em = NOW()
+        WHERE id_tenant = %s
+        """,
+        (id_tenant,),
+    )
+
+
+def _fatura_adesao_em_aberto(cur, id_tenant: int, plano_slug: str, valor_centavos: int):
+    """Se já há assinatura ativa deste plano, devolve o boleto em aberto em vez de criar outra.
+
+    Sem fatura em aberto e com assinatura ativa do mesmo plano, recusa a nova adesão.
+    Plano diferente segue o fluxo normal (a assinatura anterior é encerrada na criação).
+    """
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        """
+        SELECT COALESCE(efi_subscription_id, ''), COALESCE(assinatura_status, '')
+        FROM tbl_tenant_cobranca
+        WHERE id_tenant = %s
+        """,
+        (int(id_tenant),),
+    )
+    row = cur.fetchone()
+    sub = str(row[0] or "").strip() if row else ""
+    st = str(row[1] or "").strip().lower() if row else ""
+    if not sub or st == "cancelada":
+        return None
+    cur.execute(
+        """
+        SELECT id, plano_slug, valor_centavos
+        FROM tbl_fatura
+        WHERE id_tenant = %s AND status IN ('pendente', 'vencido')
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (int(id_tenant),),
+    )
+    aberta = cur.fetchone()
+    if aberta and str(aberta[1] or "") == plano_slug and int(aberta[2] or 0) == int(valor_centavos):
+        return obter_fatura(cur, int(id_tenant), int(aberta[0]))
+    if aberta and str(aberta[1] or "") != plano_slug:
+        return None
+    if aberta and int(aberta[2] or 0) != int(valor_centavos):
+        return None
+    raise ValueError(
+        "Já existe uma assinatura ativa deste plano. "
+        "Use o boleto já emitido ou aguarde a confirmação do pagamento."
+    )
+
+
 def _criar_cobranca_efi(
     cur,
     *,
@@ -567,36 +781,39 @@ def _criar_cobranca_efi(
     installments: int = 1,
     telefone: str | None = None,
     endereco: dict | None = None,
+    plano_slug: str | None = None,
+    periodo: str = "mensal",
+    nome_plano: str = "Plano",
 ) -> dict:
     from api.efi import efi as efi_mod
 
     if forma == "pix":
-        raise ValueError("PIX será liberado em breve. Use boleto ou cartão.")
-    if forma == "cartao":
-        if not payment_token:
-            raise ValueError("Token do cartão ausente. Preencha os dados do cartão novamente.")
-        cob = efi_mod.criar_cobranca_cartao(
-            nome_cliente=nome_cliente,
-            documento=documento,
-            email=email,
-            valor_centavos=valor_centavos,
-            descricao=descricao,
-            payment_token=payment_token,
-            installments=installments,
-            telefone=telefone,
-            endereco=endereco,
-        )
-    else:
-        cob = efi_mod.criar_cobranca_boleto(
-            nome_cliente=nome_cliente,
-            documento=documento,
-            email=email,
-            valor_centavos=valor_centavos,
-            descricao=descricao,
-            vencimento=vencimento,
-            telefone=telefone,
-            endereco=endereco,
-        )
+        raise ValueError("Use boleto ou cartão de crédito.")
+    if forma == "cartao" and not payment_token:
+        raise ValueError("Token do cartão ausente. Preencha os dados do cartão novamente.")
+    _encerrar_assinatura_efi(cur, id_tenant)
+    plan_id = _plan_id_assinatura(
+        cur,
+        plano_slug=plano_slug or "plano",
+        periodo=periodo,
+        valor_centavos=valor_centavos,
+        nome_plano=nome_plano,
+    )
+    venc_boleto = vencimento if vencimento and vencimento > date.today() else date.today() + timedelta(days=10)
+    cob = efi_mod.criar_assinatura_one_step(
+        plan_id=plan_id,
+        nome_cliente=nome_cliente,
+        documento=documento,
+        email=email,
+        valor_centavos=valor_centavos,
+        descricao=descricao,
+        custom_id=f"tn-{id_tenant}",
+        forma=forma,
+        vencimento=venc_boleto,
+        payment_token=payment_token,
+        telefone=telefone,
+        endereco=endereco,
+    )
 
     registrar_efi_log(
         cur,
@@ -714,21 +931,84 @@ def emitir_fatura(
 
         if not efi_disponivel():
             raise RuntimeError("Efi não configurada no servidor (.env).")
-        cob = _criar_cobranca_efi(
-            cur,
-            id_tenant=id_tenant,
-            forma=forma,
-            valor_centavos=valor_final,
-            descricao=descricao,
-            vencimento=venc,
-            nome_cliente=cli["nome_cliente"],
-            documento=cli["documento"],
-            email=email,
-            payment_token=payment_token,
-            installments=installments,
-            telefone=cli.get("telefone"),
-            endereco=cli.get("endereco"),
+        # Persiste a intenção ANTES de cobrar na Efí. Se o worker morrer depois
+        # da autorização do cartão, o webhook ainda consegue abrir a fatura
+        # com o plano certo (caso Matias / charge sem fatura local).
+        garantir_cobranca_tenant(cur, id_tenant)
+        garantir_colunas_assinatura(cur)
+        cur.execute(
+            """
+            UPDATE tbl_tenant_cobranca
+            SET plano_slug_pendente = %s,
+                forma_pagamento = %s,
+                periodicidade = %s,
+                atualizado_em = NOW()
+            WHERE id_tenant = %s
+            """,
+            (plano_slug, forma, periodo, id_tenant),
         )
+        try:
+            cur.connection.commit()
+        except Exception:
+            log.exception("Commit pré-Efí (intenção de assinatura) falhou tenant=%s", id_tenant)
+
+        # Uma adesão por vez: o segundo clique espera e reutiliza a assinatura já aberta.
+        cur.execute("SELECT pg_advisory_lock(5260, %s)", (int(id_tenant),))
+        try:
+            reuso = _fatura_adesao_em_aberto(cur, id_tenant, plano_slug, valor_final)
+            if reuso:
+                return reuso
+            cob = _criar_cobranca_efi(
+                cur,
+                id_tenant=id_tenant,
+                forma=forma,
+                valor_centavos=valor_final,
+                descricao=descricao,
+                vencimento=venc,
+                nome_cliente=cli["nome_cliente"],
+                documento=cli["documento"],
+                email=email,
+                payment_token=payment_token,
+                installments=installments,
+                telefone=cli.get("telefone"),
+                endereco=cli.get("endereco"),
+                plano_slug=plano_slug,
+                periodo=periodo,
+                nome_plano=plano["nome"],
+            )
+            # Espelha subscription/charge o quanto antes — se o INSERT da fatura
+            # falhar ou o processo morrer, o webhook ainda acha o tenant.
+            if cob.get("subscription_id") or cob.get("charge_id"):
+                cur.execute(
+                    """
+                    UPDATE tbl_tenant_cobranca
+                    SET efi_subscription_id = COALESCE(%s, efi_subscription_id),
+                        efi_plan_id = COALESCE(%s, efi_plan_id),
+                        assinatura_status = CASE
+                            WHEN %s IS NOT NULL THEN 'ativa'
+                            ELSE assinatura_status
+                        END,
+                        cancelado_em = CASE WHEN %s IS NOT NULL THEN NULL ELSE cancelado_em END,
+                        atualizado_em = NOW()
+                    WHERE id_tenant = %s
+                    """,
+                    (
+                        str(cob["subscription_id"]) if cob.get("subscription_id") else None,
+                        str(cob["plan_id"]) if cob.get("plan_id") else None,
+                        str(cob["subscription_id"]) if cob.get("subscription_id") else None,
+                        str(cob["subscription_id"]) if cob.get("subscription_id") else None,
+                        id_tenant,
+                    ),
+                )
+                try:
+                    cur.connection.commit()
+                except Exception:
+                    log.exception("Commit pós-Efí (subscription) falhou tenant=%s", id_tenant)
+        finally:
+            try:
+                cur.execute("SELECT pg_advisory_unlock(5260, %s)", (int(id_tenant),))
+            except Exception:
+                log.exception("Unlock adesão tenant=%s", id_tenant)
 
     status_ini = "pago" if cortesia or (forma == "cartao" and cob.get("pago")) else "pendente"
     cur.execute(
@@ -805,11 +1085,19 @@ def emitir_fatura(
         """,
         (periodo, id_tenant),
     )
+    if cob.get("subscription_id"):
+        cur.execute(
+            """
+            UPDATE tbl_tenant_cobranca
+            SET efi_subscription_id = %s, efi_plan_id = %s,
+                assinatura_status = 'ativa', cancelado_em = NULL, atualizado_em = NOW()
+            WHERE id_tenant = %s
+            """,
+            (str(cob["subscription_id"]), str(cob.get("plan_id") or ""), id_tenant),
+        )
 
     if status_ini == "pago":
         aplicar_pagamento_fatura(cur, fid, origem="cartao_imediato" if not cortesia else "cortesia")
-    elif forma == "boleto":
-        liberar_plano_tenant(cur, id_tenant, plano_slug, forma=forma)
     else:
         cur.execute(
             """
@@ -882,17 +1170,16 @@ def assinar_plano(
         periodicidade=periodo,
         cupom_codigo=cupom_codigo,
     )
-    if forma == "boleto" and fatura.get("status") in ("pendente", "vencido"):
-        liberar_plano_tenant(cur, id_tenant, slug, forma=forma)
-
     pago = fatura.get("status") == "pago"
-    liberado = pago or forma == "boleto"
-    if pago:
+    liberado = pago
+    if pago and forma == "cartao":
+        msg = "Pagamento confirmado. No cartão de crédito a liberação do plano é imediata."
+    elif pago:
         msg = "Pagamento confirmado. Plano liberado."
     elif forma == "boleto":
         msg = (
-            f"Boleto gerado e plano liberado. Sem pagamento em até {DIAS_UTEIS_GRACA_BOLETO} dias úteis, "
-            "a conta volta ao Explorar (gratuito)."
+            "Boleto gerado. O plano só é liberado quando o pagamento for confirmado. "
+            "A confirmação pode levar até 3 dias, conforme o banco."
         )
     else:
         msg = "Fatura emitida. O plano será liberado após a confirmação do pagamento."
@@ -1097,8 +1384,26 @@ def _cancelar_pix_efi(cur, id_tenant: int, id_fatura: int, txid: str) -> str:
     return "O PIX foi cancelado na Efí."
 
 
+def _fatura_tem_nf_anexada(cur, id_fatura: int) -> bool:
+    """True se a cobrança já tem PDF de NFS-e anexado (bloqueia cancelamento)."""
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        """
+        SELECT COALESCE(NULLIF(TRIM(nf_caminho), ''), '') <> ''
+        FROM tbl_fatura
+        WHERE id = %s
+        """,
+        (int(id_fatura),),
+    )
+    row = cur.fetchone()
+    return bool(row and row[0])
+
+
 def cancelar_fatura_admin(cur, id_fatura: int, *, id_tenant: int | None = None) -> dict:
-    """Cancela a fatura local e a cobrança na Efí. Não altera o plano do tenant."""
+    """Cancela a fatura local e a cobrança na Efí. Não altera o plano do tenant.
+
+    Cobrança com nota fiscal anexada não cancela — só o plano / cobranças futuras.
+    """
     if id_fatura <= 0:
         raise ValueError("Fatura inválida.")
     sql = f"SELECT {_FATURA_COLS}, id_tenant FROM tbl_fatura WHERE id = %s"
@@ -1112,6 +1417,11 @@ def cancelar_fatura_admin(cur, id_fatura: int, *, id_tenant: int | None = None) 
         raise ValueError("Fatura não encontrada.")
     fat = fatura_dict(row)
     tid = int(row[-1])
+    if _fatura_tem_nf_anexada(cur, id_fatura):
+        raise ValueError(
+            "Esta cobrança tem nota fiscal anexada e não pode ser cancelada. "
+            "Cancele o plano para encerrar cobranças futuras; a fatura com NF permanece."
+        )
     st = (fat.get("status") or "").strip().lower()
     if st == "pago":
         raise ValueError("Fatura já está paga. Cobrança paga não é cancelada.")
@@ -1542,6 +1852,9 @@ def regenerar_cobranca(
         installments=installments,
         telefone=cli.get("telefone"),
         endereco=cli.get("endereco"),
+        plano_slug=plano_slug,
+        periodo=(fat.get("periodicidade") or "mensal"),
+        nome_plano=plano["nome"],
     )
     status_ini = "pago" if forma_n == "cartao" and cob.get("pago") else "pendente"
     cur.execute(
@@ -1577,6 +1890,16 @@ def regenerar_cobranca(
             id_tenant,
         ),
     )
+    if cob.get("subscription_id"):
+        cur.execute(
+            """
+            UPDATE tbl_tenant_cobranca
+            SET efi_subscription_id = %s, efi_plan_id = %s,
+                assinatura_status = 'ativa', cancelado_em = NULL, atualizado_em = NOW()
+            WHERE id_tenant = %s
+            """,
+            (str(cob["subscription_id"]), str(cob.get("plan_id") or ""), id_tenant),
+        )
     if status_ini == "pago":
         aplicar_pagamento_fatura(cur, id_fatura, origem="cartao_imediato")
     fat2 = obter_fatura(cur, id_tenant, id_fatura)
@@ -1585,7 +1908,60 @@ def regenerar_cobranca(
     return fat2 or {}
 
 
-def aplicar_pagamento_fatura(cur, id_fatura: int, *, origem: str = "webhook") -> dict:
+def _parse_dt_efi(raw_dt) -> datetime | None:
+    if not raw_dt:
+        return None
+    s = str(raw_dt).strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:26], fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _parse_pago_em_efi(det: dict | None) -> datetime | None:
+    """Extrai paid_at da resposta detail_charge (boleto/cartão)."""
+    if not isinstance(det, dict):
+        return None
+    raw = det.get("raw") if isinstance(det.get("raw"), dict) else det
+    if not isinstance(raw, dict):
+        return None
+    payment = raw.get("payment") if isinstance(raw.get("payment"), dict) else {}
+    candidatos = [
+        raw.get("paid_at"),
+        payment.get("paid_at"),
+    ]
+    for bloco in (payment.get("banking_billet"), payment.get("credit_card"), payment.get("pix")):
+        if isinstance(bloco, dict):
+            candidatos.append(bloco.get("paid_at"))
+    for raw_dt in candidatos:
+        dt = _parse_dt_efi(raw_dt)
+        if dt:
+            return dt
+    # Fallback: histórico "Cobrança paga" / "Pagamento"
+    hist = raw.get("history") if isinstance(raw.get("history"), list) else []
+    for h in reversed(hist):
+        if not isinstance(h, dict):
+            continue
+        msg = str(h.get("message") or "").lower()
+        if any(x in msg for x in ("paga", "pago", "pagamento", "paid", "liquid")):
+            dt = _parse_dt_efi(h.get("created_at") or h.get("date") or h.get("time"))
+            if dt:
+                return dt
+    return None
+
+
+def aplicar_pagamento_fatura(
+    cur,
+    id_fatura: int,
+    *,
+    origem: str = "webhook",
+    pago_em: datetime | date | None = None,
+) -> dict:
     cur.execute(
         """
         SELECT id, referencia, valor_centavos, status, forma_pagamento, plano_slug,
@@ -1602,13 +1978,19 @@ def aplicar_pagamento_fatura(cur, id_fatura: int, *, origem: str = "webhook") ->
     fat = fatura_dict(row[:16])
     plano_slug = fat.get("plano_slug") or "professional"
 
+    pago_dt = pago_em
+    if isinstance(pago_dt, date) and not isinstance(pago_dt, datetime):
+        pago_dt = datetime(pago_dt.year, pago_dt.month, pago_dt.day)
+
     cur.execute(
         """
         UPDATE tbl_fatura
-        SET status = 'pago', pago_em = COALESCE(pago_em, NOW()), atualizado_em = NOW()
+        SET status = 'pago',
+            pago_em = COALESCE(%s, pago_em, NOW()),
+            atualizado_em = NOW()
         WHERE id = %s
         """,
-        (id_fatura,),
+        (pago_dt, id_fatura),
     )
     cur.execute(
         """
@@ -1650,7 +2032,7 @@ def aplicar_pagamento_fatura(cur, id_fatura: int, *, origem: str = "webhook") ->
 
 
 def _mapa_status_efi_local(status: str) -> str:
-    s = (status or "").lower()
+    s = (status or "").lower().strip()
     return {
         "paid": "pago",
         "settled": "pago",
@@ -1658,12 +2040,376 @@ def _mapa_status_efi_local(status: str) -> str:
         "waiting": "pendente",
         "unpaid": "pendente",
         "pending": "pendente",
+        "new": "pendente",
+        "waiting_payment": "pendente",
+        "identified": "pendente",
         "expired": "vencido",
         "canceled": "cancelado",
         "cancelled": "cancelado",
+        "refunded": "cancelado",
+        "refund": "cancelado",
+        "partially_refunded": "cancelado",
+        "chargeback": "cancelado",
+        "charged_back": "cancelado",
         "concluida": "pago",
         "ativa": "pendente",
+        "removida_pelo_usuario_recebedor": "cancelado",
     }.get(s, "pendente")
+
+
+def _eh_estorno_efi(status: str) -> bool:
+    """Chargeback / reembolso Efí (fatura local precisa sair de pago)."""
+    s = (status or "").lower().strip()
+    return s in {
+        "refunded",
+        "refund",
+        "partially_refunded",
+        "chargeback",
+        "charged_back",
+    }
+
+
+def aplicar_estorno_fatura(
+    cur,
+    id_fatura: int,
+    *,
+    origem: str = "webhook",
+    status_efi: str | None = None,
+) -> dict:
+    """Marca fatura como cancelado após estorno e rebaixa o plano se não houver pagamento mais novo.
+
+    Com NF anexada a fatura não muda de status (documento fiscal já emitido).
+    """
+    cur.execute(
+        "SELECT id, id_tenant, status FROM tbl_fatura WHERE id = %s",
+        (id_fatura,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return {"ok": False, "message": "Fatura não encontrada."}
+    fid, tid, st = int(row[0]), int(row[1]), (row[2] or "").strip().lower()
+    if st == "cancelado":
+        return {"ok": True, "status": "cancelado", "id_fatura": fid, "ja_estornada": True}
+
+    if _fatura_tem_nf_anexada(cur, fid):
+        registrar_efi_log(
+            cur,
+            id_tenant=tid,
+            id_fatura=fid,
+            direcao="in",
+            operacao="estorno_fatura_bloqueado_nf",
+            ok=False,
+            response_resumo={
+                "origem": origem,
+                "status_anterior": st,
+                "status_efi": status_efi,
+                "motivo": "nota_fiscal_anexada",
+            },
+        )
+        return {
+            "ok": False,
+            "status": st,
+            "id_fatura": fid,
+            "id_tenant": tid,
+            "bloqueado_nf": True,
+            "message": (
+                "Cobrança com nota fiscal anexada não pode ser cancelada/estornada no sistema. "
+                "Trate o estorno fora e mantenha a NF."
+            ),
+            "origem": origem,
+        }
+
+    cur.execute(
+        """
+        UPDATE tbl_fatura
+        SET status = 'cancelado', atualizado_em = NOW()
+        WHERE id = %s
+        """,
+        (fid,),
+    )
+    registrar_efi_log(
+        cur,
+        id_tenant=tid,
+        id_fatura=fid,
+        direcao="in",
+        operacao="estorno_fatura",
+        ok=True,
+        response_resumo={
+            "origem": origem,
+            "status_anterior": st,
+            "status_efi": status_efi,
+        },
+    )
+
+    rebaixou = False
+    if st in ("pago", "bloqueado"):
+        _encerrar_assinatura_efi(cur, tid)
+        cur.execute(
+            """
+            SELECT id FROM tbl_fatura
+            WHERE id_tenant = %s
+              AND status IN ('pago', 'bloqueado')
+              AND id <> %s
+            ORDER BY COALESCE(pago_em, criado_em) DESC NULLS LAST, id DESC
+            LIMIT 1
+            """,
+            (tid, fid),
+        )
+        if not cur.fetchone():
+            rebaixar_tenant_starter(cur, tid, id_fatura=fid)
+            rebaixou = True
+
+    return {
+        "ok": True,
+        "status": "cancelado",
+        "id_fatura": fid,
+        "id_tenant": tid,
+        "rebaixou": rebaixou,
+        "origem": origem,
+    }
+
+
+def _fatura_do_custom(cur, payload: dict):
+    """Cobrança avulsa desta fatura usa custom_id fat-{id}."""
+    custom = str(payload.get("custom_id") or "").strip()
+    if not custom.startswith("fat-") or not custom[4:].isdigit():
+        return None
+    cur.execute(
+        """
+        SELECT id, id_tenant, status, efi_charge_id
+        FROM tbl_fatura WHERE id = %s
+        """,
+        (int(custom[4:]),),
+    )
+    return cur.fetchone()
+
+
+def _tenant_do_aviso(cur, payload: dict) -> int | None:
+    custom = str(payload.get("custom_id") or "").strip()
+    if custom.startswith("tn-") and custom[3:].isdigit():
+        return int(custom[3:])
+    sub = str(payload.get("subscription_id") or "").strip()
+    if not sub:
+        return None
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        "SELECT id_tenant FROM tbl_tenant_cobranca WHERE efi_subscription_id = %s",
+        (sub,),
+    )
+    row = cur.fetchone()
+    return int(row[0]) if row else None
+
+
+def _inferir_plano_de_cobranca_efi(cur, raw: dict | None, valor_centavos: int | None = None) -> str | None:
+    """Descobre o plano pago a partir do item/valor da cobrança Efí (não confia no starter local)."""
+    data = raw if isinstance(raw, dict) else {}
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    nome = ""
+    if items and isinstance(items[0], dict):
+        nome = str(items[0].get("name") or "").strip().lower()
+        if valor_centavos is None:
+            try:
+                valor_centavos = int(items[0].get("value") or 0)
+            except Exception:
+                valor_centavos = None
+    # Nome no item: "DropNexo — Crescer · Mensal (...)"
+    mapa_nome = {
+        "crescer": "professional",
+        "escalar": "scale",
+        "pro": "enterprise",
+        "professional": "professional",
+        "scale": "scale",
+        "enterprise": "enterprise",
+    }
+    for chave, slug in mapa_nome.items():
+        if chave in nome:
+            return slug
+    if valor_centavos is not None:
+        cur.execute(
+            """
+            SELECT slug FROM tbl_plano
+            WHERE ativo = TRUE AND valor_centavos = %s AND slug = ANY(%s)
+            ORDER BY id LIMIT 1
+            """,
+            (int(valor_centavos), list(PLANOS_PAGOS)),
+        )
+        row = cur.fetchone()
+        if row:
+            return str(row[0])
+    return None
+
+
+def _garantir_indice_charge_unico(cur) -> None:
+    """Uma charge Efí = no máximo uma fatura local (recorrência e adesão)."""
+    try:
+        cur.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_fatura_efi_charge_id
+            ON tbl_fatura (efi_charge_id)
+            WHERE efi_charge_id IS NOT NULL AND btrim(efi_charge_id) <> ''
+            """
+        )
+    except Exception:
+        log.exception("Índice único efi_charge_id")
+
+
+def _abrir_fatura_de_aviso(
+    cur,
+    id_tenant: int,
+    charge_id: str,
+    *,
+    payload: dict | None = None,
+) -> int | None:
+    """Caminho normal da recorrência: a Efí gera a charge e o DropNexo espelha a fatura.
+
+    Também cobre adesão em que o cartão passou na Efí e o commit local falhou.
+    """
+    charge_id = str(charge_id or "").strip()
+    if not charge_id:
+        return None
+    _garantir_indice_charge_unico(cur)
+    cur.execute(
+        """
+        SELECT id FROM tbl_fatura
+        WHERE efi_charge_id = %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (charge_id,),
+    )
+    ja = cur.fetchone()
+    if ja:
+        return int(ja[0])
+
+    garantir_cobranca_tenant(cur, id_tenant)
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        """
+        SELECT COALESCE(NULLIF(plano_slug_pendente, ''), NULLIF(plano_slug, ''), ''),
+               COALESCE(NULLIF(forma_pagamento, ''), 'boleto'),
+               COALESCE(NULLIF(periodicidade, ''), 'mensal')
+        FROM tbl_tenant_cobranca
+        WHERE id_tenant = %s
+        """,
+        (id_tenant,),
+    )
+    tc = cur.fetchone()
+    if not tc:
+        return None
+    plano_slug = (tc[0] or "").strip().lower()
+    forma, periodo = tc[1], tc[2]
+    plano = obter_plano_db(cur, plano_slug) if plano_slug in PLANOS_PAGOS else {}
+    valor = int((plano or {}).get("valor_centavos") or 0)
+    venc = date.today() if (forma or "").lower() == "cartao" else date.today() + timedelta(days=10)
+    link = None
+    sub_id = str((payload or {}).get("subscription_id") or "").strip()
+    plan_id_efi = ""
+    raw: dict = {}
+    try:
+        from api.efi.efi import consultar_cobranca
+
+        det = consultar_cobranca(charge_id)
+        raw = det.get("raw") if isinstance(det.get("raw"), dict) else {}
+        payment = raw.get("payment") if isinstance(raw.get("payment"), dict) else {}
+        method = str(payment.get("method") or "").strip().lower()
+        if method in ("credit_card", "card", "cartao"):
+            forma = "cartao"
+        billet = payment.get("banking_billet") if isinstance(payment.get("banking_billet"), dict) else {}
+        exp = billet.get("expire_at") or raw.get("expire_at")
+        if exp:
+            venc = date.fromisoformat(str(exp)[:10])
+        pdf = billet.get("pdf") if isinstance(billet.get("pdf"), dict) else {}
+        link = billet.get("link") or billet.get("billet_link") or pdf.get("charge")
+        total = raw.get("total") or raw.get("value") or raw.get("paid_value")
+        if total is not None and str(total).isdigit():
+            valor = int(total)
+        inferido = _inferir_plano_de_cobranca_efi(cur, raw, valor)
+        if inferido:
+            plano_slug = inferido
+        sub_bloco = raw.get("subscription") if isinstance(raw.get("subscription"), dict) else {}
+        if not sub_id:
+            sub_id = str(sub_bloco.get("subscription_id") or raw.get("subscription_id") or "").strip()
+        plan_id_efi = str(sub_bloco.get("plan_id") or "").strip()
+    except Exception:
+        log.exception("Detalhe da cobrança Efí %s indisponível", charge_id)
+
+    if plano_slug not in PLANOS_PAGOS:
+        # Sem plano pago conhecido: não inventa starter — tenta professional como fallback seguro
+        # só se o valor cobrado bate com algum plano; senão aborta.
+        inferido = _inferir_plano_de_cobranca_efi(cur, raw, valor if valor else None)
+        if not inferido:
+            log.error(
+                "Webhook Efí charge=%s tenant=%s sem plano pago identificável (local=%s valor=%s)",
+                charge_id,
+                id_tenant,
+                plano_slug,
+                valor,
+            )
+            return None
+        plano_slug = inferido
+
+    if sub_id:
+        cur.execute(
+            """
+            UPDATE tbl_tenant_cobranca
+            SET efi_subscription_id = COALESCE(NULLIF(efi_subscription_id, ''), %s),
+                efi_plan_id = COALESCE(NULLIF(efi_plan_id, ''), NULLIF(%s, '')),
+                assinatura_status = COALESCE(NULLIF(assinatura_status, ''), 'ativa'),
+                forma_pagamento = %s,
+                plano_slug_pendente = COALESCE(NULLIF(plano_slug_pendente, ''), %s),
+                atualizado_em = NOW()
+            WHERE id_tenant = %s
+            """,
+            (sub_id, plan_id_efi, forma, plano_slug, id_tenant),
+        )
+
+    ref = referencia_assinatura(periodo, venc)
+    cur.execute("SAVEPOINT sp_abrir_fatura_aviso")
+    try:
+        cur.execute(
+            """
+            INSERT INTO tbl_fatura (
+                id_tenant, referencia, valor_centavos, status, forma_pagamento, plano_slug,
+                efi_charge_id, link_boleto, vencimento_em, atualizado_em,
+                periodicidade, meses_cobertos
+            ) VALUES (
+                %s, %s, %s, 'pendente', %s, %s,
+                %s, %s, %s, NOW(),
+                %s, %s
+            )
+            RETURNING id
+            """,
+            (
+                id_tenant,
+                ref,
+                valor,
+                forma,
+                plano_slug,
+                charge_id,
+                link,
+                venc,
+                periodo,
+                _intervalo_meses(periodo),
+            ),
+        )
+        fid = int(cur.fetchone()[0])
+        cur.execute("RELEASE SAVEPOINT sp_abrir_fatura_aviso")
+        return fid
+    except Exception as e:
+        # Webhook duplicado / corrida: já existe fatura para esta charge.
+        msg = str(e).lower()
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT sp_abrir_fatura_aviso")
+        except Exception:
+            pass
+        if "uq_fatura_efi_charge_id" in msg or "unique" in msg or "duplicate" in msg:
+            cur.execute(
+                "SELECT id FROM tbl_fatura WHERE efi_charge_id = %s ORDER BY id DESC LIMIT 1",
+                (charge_id,),
+            )
+            row = cur.fetchone()
+            if row:
+                return int(row[0])
+        raise
 
 
 def processar_webhook_efi(cur, payload: dict) -> dict:
@@ -1689,10 +2435,23 @@ def processar_webhook_efi(cur, payload: dict) -> dict:
         efi_charge_id=charge_id or None,
         request_resumo=payload,
     )
-    if not charge_id:
-        return {"ok": False, "message": "charge_id ausente."}
-
     novo = _mapa_status_efi_local(str(status_raw))
+    tipo_aviso = str(payload.get("tipo") or payload.get("type") or "").strip().lower()
+    if not charge_id:
+        if novo == "cancelado" and _tenant_do_aviso(cur, payload):
+            id_tenant = _tenant_do_aviso(cur, payload)
+            cur.execute(
+                """
+                UPDATE tbl_tenant_cobranca
+                SET assinatura_status = 'cancelada',
+                    cancelado_em = COALESCE(cancelado_em, NOW()),
+                    atualizado_em = NOW()
+                WHERE id_tenant = %s
+                """,
+                (id_tenant,),
+            )
+            return {"ok": True, "status": "cancelado", "id_tenant": id_tenant}
+        return {"ok": False, "message": "charge_id ausente."}
     cur.execute(
         """
         SELECT id, id_tenant, status FROM tbl_fatura
@@ -1703,9 +2462,85 @@ def processar_webhook_efi(cur, payload: dict) -> dict:
     )
     row = cur.fetchone()
     if not row:
-        return {"ok": False, "message": "Fatura não encontrada para charge.", "charge_id": charge_id}
+        presa = _fatura_do_custom(cur, payload)
+        if presa:
+            fid, _tid, _st, antiga = int(presa[0]), int(presa[1]), presa[2], presa[3]
+            if str(antiga or "") != charge_id:
+                cur.execute(
+                    """
+                    UPDATE tbl_fatura
+                    SET efi_charge_id = %s,
+                        forma_pagamento = 'cartao',
+                        link_boleto = NULL,
+                        codigo_barras = NULL,
+                        atualizado_em = NOW()
+                    WHERE id = %s AND status <> 'pago'
+                    """,
+                    (charge_id, fid),
+                )
+                if antiga and novo == "pago":
+                    try:
+                        from api.efi.efi import cancelar_cobranca
+
+                        cancelar_cobranca(str(antiga))
+                    except Exception:
+                        log.exception("Boleto %s da fatura %s não cancelado", antiga, fid)
+            cur.execute(
+                "SELECT id, id_tenant, status FROM tbl_fatura WHERE id = %s",
+                (fid,),
+            )
+            row = cur.fetchone()
+    if not row:
+        id_tenant_aviso = _tenant_do_aviso(cur, payload)
+        if not id_tenant_aviso:
+            registrar_efi_log(
+                cur,
+                id_tenant=None,
+                id_fatura=None,
+                direcao="in",
+                operacao="webhook_sem_tenant",
+                ok=False,
+                efi_charge_id=charge_id,
+                response_resumo={"payload": payload},
+            )
+            return {"ok": False, "message": "Cobrança sem tenant local.", "charge_id": charge_id}
+        novo_id = _abrir_fatura_de_aviso(cur, id_tenant_aviso, charge_id, payload=payload)
+        if not novo_id:
+            registrar_efi_log(
+                cur,
+                id_tenant=id_tenant_aviso,
+                id_fatura=None,
+                direcao="in",
+                operacao="webhook_fatura_nao_aberta",
+                ok=False,
+                efi_charge_id=charge_id,
+                response_resumo={"motivo": "nao foi possivel abrir fatura local", "payload": payload},
+            )
+            return {
+                "ok": False,
+                "message": "Não foi possível abrir fatura local para a cobrança Efí.",
+                "charge_id": charge_id,
+                "id_tenant": id_tenant_aviso,
+            }
+        cur.execute(
+            "SELECT id, id_tenant, status FROM tbl_fatura WHERE id = %s",
+            (novo_id,),
+        )
+        row = cur.fetchone()
 
     id_fatura, id_tenant, st_atual = int(row[0]), int(row[1]), row[2]
+    if novo == "cancelado" and tipo_aviso == "subscription":
+        cur.execute(
+            """
+            UPDATE tbl_tenant_cobranca
+            SET assinatura_status = 'cancelada',
+                cancelado_em = COALESCE(cancelado_em, NOW()),
+                atualizado_em = NOW()
+            WHERE id_tenant = %s
+              AND COALESCE(assinatura_status, '') <> 'cancelada'
+            """,
+            (id_tenant,),
+        )
     registrar_efi_log(
         cur,
         id_tenant=id_tenant,
@@ -1717,20 +2552,249 @@ def processar_webhook_efi(cur, payload: dict) -> dict:
         response_resumo={"status": novo, "status_atual": st_atual},
     )
 
+    if _eh_estorno_efi(str(status_raw)):
+        return aplicar_estorno_fatura(
+            cur, id_fatura, origem="webhook", status_efi=str(status_raw)
+        )
+
     if novo == "pago":
-        return aplicar_pagamento_fatura(cur, id_fatura, origem="webhook")
+        # Não sobrescreve MED (pago bloqueado) — o sync de infrações gerencia isso.
+        if st_atual in ("pago", "bloqueado"):
+            return {"ok": True, "status": st_atual, "id_fatura": id_fatura}
+        pago_dt = _parse_pago_em_efi(payload if isinstance(payload, dict) else None)
+        if pago_dt is None:
+            try:
+                from api.efi.efi import consultar_cobranca
+
+                pago_dt = _parse_pago_em_efi(consultar_cobranca(charge_id))
+            except Exception:
+                log.exception("paid_at Efí charge %s indisponível no webhook", charge_id)
+        return aplicar_pagamento_fatura(cur, id_fatura, origem="webhook", pago_em=pago_dt)
 
     cur.execute(
         """
         UPDATE tbl_fatura SET status = %s, atualizado_em = NOW()
-        WHERE id = %s AND status <> 'pago'
+        WHERE id = %s AND status NOT IN ('pago', 'bloqueado')
         """,
         (novo, id_fatura),
     )
     return {"ok": True, "status": novo, "id_fatura": id_fatura}
 
 
-def rebaixar_tenant_starter(cur, id_tenant: int, *, id_fatura: int | None = None) -> None:
+def sincronizar_fatura_com_efi(cur, id_fatura: int) -> dict:
+    """Reconsulta a charge na Efí e espelha status/pago_em na fatura local."""
+    cur.execute(
+        """
+        SELECT id, id_tenant, status, efi_charge_id, efi_txid, valor_centavos
+        FROM tbl_fatura WHERE id = %s
+        """,
+        (id_fatura,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return {"ok": False, "message": "Fatura não encontrada."}
+    fid, id_tenant, st_atual = int(row[0]), int(row[1]), (row[2] or "").strip().lower()
+    charge = str(row[3] or "").strip()
+    if not charge or not charge.isdigit():
+        return {"ok": False, "message": "Fatura sem efi_charge_id numérico.", "id_fatura": fid}
+
+    from api.efi.efi import consultar_cobranca
+
+    try:
+        det = consultar_cobranca(charge)
+    except Exception as e:
+        registrar_efi_log(
+            cur,
+            id_tenant=id_tenant,
+            id_fatura=fid,
+            direcao="out",
+            operacao="sincronizar_charge",
+            ok=False,
+            efi_charge_id=charge,
+            response_resumo=_texto_efi(e),
+        )
+        return {"ok": False, "message": f"Falha ao consultar Efí: {_texto_efi(e)}", "id_fatura": fid}
+
+    status_local = (det.get("status") or "pendente").strip().lower()
+    status_efi = (det.get("status_efi") or "").strip().lower()
+    pago_dt = _parse_pago_em_efi(det)
+    registrar_efi_log(
+        cur,
+        id_tenant=id_tenant,
+        id_fatura=fid,
+        direcao="out",
+        operacao="sincronizar_charge",
+        ok=True,
+        efi_charge_id=charge,
+        response_resumo={"status_efi": status_efi, "status_local": status_local, "pago_em": str(pago_dt or "")},
+    )
+
+    if _eh_estorno_efi(status_efi):
+        out = aplicar_estorno_fatura(
+            cur, fid, origem="sync_efi", status_efi=status_efi or status_local
+        )
+        out.update({"status_efi": status_efi, "alterado": True})
+        return out
+
+    if status_local == "pago":
+        if st_atual in ("pago", "bloqueado"):
+            if pago_dt and st_atual == "pago":
+                cur.execute(
+                    """
+                    UPDATE tbl_fatura
+                    SET pago_em = COALESCE(pago_em, %s), atualizado_em = NOW()
+                    WHERE id = %s
+                    """,
+                    (pago_dt, fid),
+                )
+            return {
+                "ok": True,
+                "id_fatura": fid,
+                "status": st_atual,
+                "status_efi": status_efi,
+                "alterado": False,
+            }
+        out = aplicar_pagamento_fatura(cur, fid, origem="sync_efi", pago_em=pago_dt)
+        out.update({"status_efi": status_efi, "alterado": True})
+        return out
+
+    if st_atual in ("pago", "bloqueado"):
+        return {
+            "ok": True,
+            "id_fatura": fid,
+            "status": st_atual,
+            "status_efi": status_efi,
+            "alterado": False,
+            "message": "Fatura local já liquidada; Efí não está paid.",
+        }
+
+    cur.execute(
+        """
+        UPDATE tbl_fatura SET status = %s, atualizado_em = NOW()
+        WHERE id = %s AND status NOT IN ('pago', 'bloqueado')
+        """,
+        (status_local, fid),
+    )
+    return {
+        "ok": True,
+        "id_fatura": fid,
+        "status": status_local,
+        "status_efi": status_efi,
+        "alterado": st_atual != status_local,
+    }
+
+
+def reconciliar_cobrancas_efi_orfas(cur, *, dias: int = 14, limite: int = 40) -> dict:
+    """Reprocessa charges Efí que chegaram no webhook sem fatura local (recorrência).
+
+    Fonte: tbl_efi_log com charge_id + custom_id tn-* ou subscription_id conhecida.
+    """
+    garantir_colunas_assinatura(cur)
+    _garantir_indice_charge_unico(cur)
+    dias = max(1, min(60, int(dias or 14)))
+    limite = max(1, min(100, int(limite or 40)))
+    cur.execute(
+        """
+        SELECT DISTINCT ON (efi_charge_id)
+               efi_charge_id, request_resumo
+        FROM tbl_efi_log
+        WHERE criado_em >= NOW() - (%s || ' days')::interval
+          AND COALESCE(efi_charge_id, '') ~ '^[0-9]+$'
+          AND operacao IN ('webhook', 'webhook_fatura_nao_aberta', 'webhook_sem_tenant')
+        ORDER BY efi_charge_id, id DESC
+        LIMIT %s
+        """,
+        (str(dias), limite * 3),
+    )
+    candidatos = []
+    for charge, raw in cur.fetchall():
+        charge = str(charge or "").strip()
+        if not charge:
+            continue
+        cur.execute("SELECT 1 FROM tbl_fatura WHERE efi_charge_id = %s LIMIT 1", (charge,))
+        if cur.fetchone():
+            continue
+        payload = raw if isinstance(raw, dict) else {}
+        if not payload.get("charge_id"):
+            payload = {**payload, "charge_id": charge}
+        if not payload.get("custom_id") and not payload.get("subscription_id"):
+            continue
+        candidatos.append(payload)
+        if len(candidatos) >= limite:
+            break
+
+    ok = 0
+    falhas = []
+    for payload in candidatos:
+        try:
+            out = processar_webhook_efi(cur, payload)
+            if out.get("ok") and not out.get("ignorado"):
+                ok += 1
+            elif not out.get("ok"):
+                falhas.append({"charge_id": payload.get("charge_id"), "message": out.get("message")})
+        except Exception as e:
+            falhas.append({"charge_id": payload.get("charge_id"), "message": str(e)})
+            log.exception("reconciliar charge %s", payload.get("charge_id"))
+    return {
+        "ok": True,
+        "candidatos": len(candidatos),
+        "recuperados": ok,
+        "falhas": falhas[:20],
+    }
+
+
+def sincronizar_cobrancas_efi_abertas(
+    cur, *, limite: int = 80, id_tenant: int | None = None
+) -> dict:
+    """ reconcilia faturas com charge Efí ainda não liquidadas (pendente/vencido)."""
+    params: list = []
+    filtro_tenant = ""
+    if id_tenant:
+        filtro_tenant = "AND id_tenant = %s"
+        params.append(int(id_tenant))
+    params.append(max(1, min(int(limite or 80), 200)))
+    cur.execute(
+        f"""
+        SELECT id
+        FROM tbl_fatura
+        WHERE status IN ('pendente', 'vencido')
+          AND NULLIF(TRIM(COALESCE(efi_charge_id, '')), '') IS NOT NULL
+          AND efi_charge_id ~ '^[0-9]+$'
+          AND COALESCE(valor_centavos, 0) > 0
+          {filtro_tenant}
+        ORDER BY id DESC
+        LIMIT %s
+        """,
+        params,
+    )
+    ids = [int(r[0]) for r in cur.fetchall()]
+    alterados = 0
+    pagos = 0
+    erros = []
+    for fid in ids:
+        try:
+            r = sincronizar_fatura_com_efi(cur, fid)
+            if r.get("alterado"):
+                alterados += 1
+            if (r.get("status") or "") == "pago":
+                pagos += 1
+            if not r.get("ok"):
+                erros.append({"id_fatura": fid, "message": r.get("message")})
+        except Exception as e:
+            erros.append({"id_fatura": fid, "message": str(e)})
+            log.exception("sync Efí fatura %s", fid)
+    return {
+        "ok": True,
+        "consultadas": len(ids),
+        "alterados": alterados,
+        "pagos": pagos,
+        "erros": erros[:20],
+    }
+
+
+def rebaixar_tenant_starter(
+    cur, id_tenant: int, *, id_fatura: int | None = None, notificar: bool = True
+) -> None:
     cur.execute("UPDATE tbl_tenant SET plano = 'starter' WHERE id = %s", (id_tenant,))
     cur.execute(
         """
@@ -1745,15 +2809,130 @@ def rebaixar_tenant_starter(cur, id_tenant: int, *, id_fatura: int | None = None
             "UPDATE tbl_fatura SET rebaixado_em = NOW(), atualizado_em = NOW() WHERE id = %s",
             (id_fatura,),
         )
+    if not notificar:
+        return
     fat = obter_fatura(cur, id_tenant, id_fatura) if id_fatura else None
     if fat:
         _enviar_email_fatura(cur, id_tenant, fat, tipo="rebaixado")
 
 
+def encerrar_billing_ao_cancelar_conta(cur, id_tenant: int) -> None:
+    """Ao encerrar a conta: cancela recorrência Efí, faturas abertas e volta ao Explorar."""
+    garantir_colunas_assinatura(cur)
+    _encerrar_assinatura_efi(cur, id_tenant)
+    cur.execute(
+        """
+        UPDATE tbl_fatura
+        SET status = 'cancelado', atualizado_em = NOW()
+        WHERE id_tenant = %s AND status IN ('pendente', 'vencido')
+        """,
+        (id_tenant,),
+    )
+    rebaixar_tenant_starter(cur, id_tenant, notificar=False)
+    cur.execute(
+        """
+        UPDATE tbl_tenant_cobranca
+        SET assinatura_status = 'cancelada',
+            cancelado_em = COALESCE(cancelado_em, NOW()),
+            atualizado_em = NOW()
+        WHERE id_tenant = %s
+        """,
+        (id_tenant,),
+    )
+
+
+def encerrar_adesoes_boleto_vencido(cur) -> int:
+    """Primeiro boleto venceu sem nenhum pagamento: cancela a recorrência na Efí.
+
+    Vale também para quem nunca saiu do Explorar. Quem já pagou um ciclo segue
+    a regra dos 30 dias de atraso.
+    """
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        """
+        SELECT tc.id_tenant, f.id
+        FROM tbl_tenant_cobranca tc
+        JOIN tbl_fatura f ON f.id_tenant = tc.id_tenant
+        WHERE COALESCE(tc.efi_subscription_id, '') <> ''
+          AND COALESCE(tc.assinatura_status, '') <> 'cancelada'
+          AND f.status IN ('pendente', 'vencido')
+          AND lower(COALESCE(f.forma_pagamento, '')) = 'boleto'
+          AND f.vencimento_em IS NOT NULL
+          AND f.vencimento_em < CURRENT_DATE
+          AND NOT EXISTS (
+            SELECT 1 FROM tbl_fatura p
+            WHERE p.id_tenant = tc.id_tenant
+              AND p.status = 'pago'
+              AND COALESCE(p.valor_centavos, 0) > 0
+          )
+        ORDER BY tc.id_tenant, f.id
+        """
+    )
+    rows = cur.fetchall()
+    vistos: set[int] = set()
+    n = 0
+    for tid, fid in rows:
+        tid_n = int(tid)
+        if tid_n not in vistos:
+            _encerrar_assinatura_efi(cur, tid_n)
+            cur.execute(
+                """
+                UPDATE tbl_tenant_cobranca
+                SET plano_slug_pendente = NULL, atualizado_em = NOW()
+                WHERE id_tenant = %s
+                """,
+                (tid_n,),
+            )
+            registrar_efi_log(
+                cur,
+                id_tenant=tid_n,
+                id_fatura=int(fid),
+                direcao="out",
+                operacao="cancelar_adesao_boleto_vencido",
+                ok=True,
+                response_resumo={"motivo": "primeiro boleto venceu sem pagamento"},
+            )
+            vistos.add(tid_n)
+            n += 1
+        cur.execute(
+            """
+            UPDATE tbl_fatura
+            SET status = 'cancelado', atualizado_em = NOW()
+            WHERE id = %s AND status IN ('pendente', 'vencido')
+            """,
+            (int(fid),),
+        )
+    return n
+
+
 def job_financeiro_diario(cur) -> dict:
-    """Marca vencidas, avisa atraso, rebaixa boleto sem pagamento (7 dias úteis), renovações."""
+    """Marca vencidas, avisa atraso e, 30 dias após o vencimento, cancela a recorrência."""
     hoje = date.today()
-    res = {"vencidas": 0, "avisos": 0, "rebaixados": 0, "renovacoes": 0, "erros": []}
+    garantir_colunas_assinatura(cur)
+    res = {
+        "vencidas": 0,
+        "avisos": 0,
+        "rebaixados": 0,
+        "renovacoes": 0,
+        "adesoes_boleto_canceladas": 0,
+        "erros": [],
+        "sync_efi": {},
+        "reconciliar_orfas": {},
+    }
+
+    # Espelha pagamentos Efí que o webhook possa ter perdido (boleto/cartão).
+    try:
+        res["sync_efi"] = sincronizar_cobrancas_efi_abertas(cur, limite=120)
+    except Exception as e:
+        res["erros"].append(f"sync_efi: {e}")
+        log.exception("job diario sync efi")
+
+    # Recorrência: charges que nasceram na Efí e não viraram fatura local.
+    try:
+        res["reconciliar_orfas"] = reconciliar_cobrancas_efi_orfas(cur, dias=14, limite=40)
+    except Exception as e:
+        res["erros"].append(f"reconciliar_orfas: {e}")
+        log.exception("job diario reconciliar orfas")
 
     cur.execute(
         """
@@ -1792,43 +2971,67 @@ def job_financeiro_diario(cur) -> dict:
             cur.execute("UPDATE tbl_fatura SET avisado_em = NOW() WHERE id = %s", (fid,))
             res["avisos"] += 1
 
-    # Rebaixa: boleto sem pagamento após 7 dias úteis da emissão
-    cur.execute(
-        """
-        SELECT f.id, f.id_tenant, f.criado_em
-        FROM tbl_fatura f
-        JOIN tbl_tenant t ON t.id = f.id_tenant
-        WHERE f.status IN ('pendente', 'vencido')
-          AND lower(COALESCE(f.forma_pagamento, '')) = 'boleto'
-          AND f.rebaixado_em IS NULL
-          AND t.plano IS DISTINCT FROM 'starter'
-          AND f.criado_em::date <= %s
-        """,
-        (hoje - timedelta(days=DIAS_UTEIS_GRACA_BOLETO),),
-    )
-    for fid, tid, criado in cur.fetchall():
-        prazo = prazo_rebaixa_boleto(criado)
-        if prazo and hoje >= prazo:
-            rebaixar_tenant_starter(cur, int(tid), id_fatura=int(fid))
-            res["rebaixados"] += 1
+    try:
+        res["adesoes_boleto_canceladas"] = encerrar_adesoes_boleto_vencido(cur)
+    except Exception as e:
+        res["erros"].append(f"adesao_boleto: {e}")
+        log.exception("job diario adesao boleto vencido")
 
-    # Demais formas: rebaixa por dias corridos após vencimento
-    limite = hoje - timedelta(days=DIAS_GRACA_INADIMPLENCIA)
+    # 30 dias após o vencimento sem pagamento: plano gratuito e cancela a recorrência.
+    limite = hoje - timedelta(days=DIAS_ATRASO_CANCELA)
     cur.execute(
         """
         SELECT f.id, f.id_tenant
         FROM tbl_fatura f
         JOIN tbl_tenant t ON t.id = f.id_tenant
-        WHERE f.status = 'vencido'
-          AND lower(COALESCE(f.forma_pagamento, '')) <> 'boleto'
+        WHERE f.status IN ('pendente', 'vencido')
           AND f.rebaixado_em IS NULL
+          AND f.vencimento_em IS NOT NULL
           AND f.vencimento_em <= %s
           AND t.plano IS DISTINCT FROM 'starter'
+        ORDER BY f.id
         """,
         (limite,),
     )
+    ja_rebaixou: set[int] = set()
     for fid, tid in cur.fetchall():
-        rebaixar_tenant_starter(cur, int(tid), id_fatura=int(fid))
+        tid_n = int(tid)
+        if tid_n in ja_rebaixou:
+            cur.execute(
+                "UPDATE tbl_fatura SET rebaixado_em = NOW(), atualizado_em = NOW() WHERE id = %s",
+                (int(fid),),
+            )
+            continue
+        _encerrar_assinatura_efi(cur, tid_n)
+        rebaixar_tenant_starter(cur, tid_n, id_fatura=int(fid))
+        ja_rebaixou.add(tid_n)
+        res["rebaixados"] += 1
+
+    # Assinatura já cancelada: o período pago segue até o fim, depois volta ao gratuito.
+    cur.execute(
+        """
+        SELECT tc.id_tenant
+        FROM tbl_tenant_cobranca tc
+        JOIN tbl_tenant t ON t.id = tc.id_tenant
+        WHERE tc.assinatura_status = 'cancelada'
+          AND t.plano IS DISTINCT FROM 'starter'
+        """
+    )
+    for (tid,) in cur.fetchall():
+        cur.execute(
+            """
+            SELECT COALESCE(pago_em, criado_em)::date, COALESCE(meses_cobertos, 1)
+            FROM tbl_fatura
+            WHERE id_tenant = %s AND status = 'pago'
+            ORDER BY pago_em DESC NULLS LAST, id DESC
+            LIMIT 1
+            """,
+            (tid,),
+        )
+        ultimo = cur.fetchone()
+        if ultimo and ultimo[0] and hoje < adicionar_meses(ultimo[0], max(1, int(ultimo[1] or 1))):
+            continue
+        rebaixar_tenant_starter(cur, int(tid))
         res["rebaixados"] += 1
 
     # renovação: no dia de vencimento, se a cobertura do ciclo anterior já acabou
@@ -1842,6 +3045,8 @@ def job_financeiro_diario(cur) -> dict:
         WHERE t.plano IN ('professional', 'scale', 'enterprise')
           AND p.valor_centavos > 0
           AND tc.dia_vencimento = %s
+          AND COALESCE(tc.efi_subscription_id, '') = ''
+          AND COALESCE(tc.assinatura_status, '') <> 'cancelada'
           AND NOT (
             COALESCE(t.eh_fornecedor_fundador, FALSE)
             AND COALESCE(t.fornecedor_fundador_ativo, FALSE)
@@ -1935,6 +3140,668 @@ def listar_efi_logs(cur, *, page: int = 1, por_pagina: int = 50, id_tenant: int 
         "total": total,
         "pagina": page,
         "total_paginas": max(1, (total + por_pagina - 1) // por_pagina),
+    }
+
+
+def conta_tem_assinatura_ativa(cur, id_tenant: int) -> bool:
+    """Plano pago ou recorrência na Efí ainda não cancelada."""
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        """
+        SELECT COALESCE(t.plano, 'starter'),
+               COALESCE(tc.assinatura_status, ''),
+               COALESCE(tc.efi_subscription_id, '')
+        FROM tbl_tenant t
+        LEFT JOIN tbl_tenant_cobranca tc ON tc.id_tenant = t.id
+        WHERE t.id = %s
+        """,
+        (id_tenant,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return False
+    plano = (row[0] or "starter").strip().lower()
+    status = (row[1] or "").strip().lower()
+    if status == "cancelada":
+        return False
+    if plano in PLANOS_PAGOS:
+        return True
+    return bool((row[2] or "").strip())
+
+
+def _exigir_endereco_cartao(cli: dict) -> None:
+    end = cli.get("endereco") or {}
+    cep = "".join(c for c in (end.get("cep") or "") if c.isdigit())
+    uf = (end.get("uf") or "").strip()
+    if (
+        len(cep) != 8
+        or not (end.get("logradouro") or "").strip()
+        or not (end.get("bairro") or "").strip()
+        or not (end.get("cidade") or "").strip()
+        or len(uf) != 2
+    ):
+        raise ValueError(
+            "Para pagar com cartão, complete o endereço da empresa em Meu perfil → Empresa "
+            "(CEP, rua, bairro, cidade e UF)."
+        )
+
+
+def trocar_forma_proximas_cobrancas(
+    cur,
+    id_tenant: int,
+    forma: str,
+    *,
+    payment_token: str | None = None,
+) -> dict:
+    """A assinatura continua a mesma. A Efí passa a emitir os ciclos seguintes na forma nova."""
+    garantir_cobranca_tenant(cur, id_tenant)
+    forma_n = (forma or "").strip().lower()
+    if forma_n not in ("boleto", "cartao"):
+        raise ValueError("Escolha boleto ou cartão de crédito.")
+    cur.execute(
+        """
+        SELECT efi_subscription_id, COALESCE(assinatura_status, '')
+        FROM tbl_tenant_cobranca WHERE id_tenant = %s
+        """,
+        (id_tenant,),
+    )
+    row = cur.fetchone()
+    sub = (row[0] if row else "") or ""
+    status = (row[1] if row else "").strip().lower()
+    if not str(sub).strip() or status == "cancelada":
+        raise ValueError(
+            "Não há recorrência ativa para mudar as próximas cobranças. "
+            "Dá para pagar a fatura em aberto no cartão, se houver uma."
+        )
+    cli = _dados_cliente_cobranca(cur, id_tenant)
+    if forma_n == "cartao":
+        _exigir_endereco_cartao(cli)
+        if not (payment_token or "").strip():
+            raise ValueError("Informe o cartão de crédito.")
+    from api.efi.efi import definir_forma_assinatura
+
+    definir_forma_assinatura(
+        subscription_id=str(sub),
+        forma=forma_n,
+        nome_cliente=cli["nome_cliente"],
+        documento=cli["documento"],
+        email=cli["email_cobranca"],
+        telefone=cli.get("telefone"),
+        endereco=cli.get("endereco"),
+        payment_token=payment_token,
+        vencimento=proximo_vencimento(cli["dia_vencimento"]),
+    )
+    cur.execute(
+        """
+        UPDATE tbl_tenant_cobranca
+        SET forma_pagamento = %s, atualizado_em = NOW()
+        WHERE id_tenant = %s
+        """,
+        (forma_n, id_tenant),
+    )
+    registrar_efi_log(
+        cur,
+        id_tenant=id_tenant,
+        id_fatura=None,
+        direcao="out",
+        operacao="trocar_forma_assinatura",
+        ok=True,
+        response_resumo={"forma": forma_n},
+    )
+    if forma_n == "cartao":
+        texto = (
+            "As próximas cobranças saem no cartão de crédito. "
+            "A fatura que já está em aberto continua como está."
+        )
+    else:
+        texto = (
+            "As próximas cobranças saem no boleto. "
+            "A fatura que já está em aberto continua como está."
+        )
+    return {"mensagem": texto, "forma": forma_n}
+
+
+def pagar_fatura_aberta_no_cartao(
+    cur,
+    id_tenant: int,
+    id_fatura: int,
+    *,
+    payment_token: str,
+    installments: int = 1,
+) -> dict:
+    """Paga só esta fatura no cartão. A recorrência permanece no boleto."""
+    fat = obter_fatura(cur, id_tenant, id_fatura)
+    if not fat:
+        raise ValueError("Fatura não encontrada.")
+    if fat["status"] not in ("pendente", "vencido"):
+        raise ValueError("Esta fatura não está em aberto.")
+    if (fat.get("forma_pagamento") or "").strip().lower() != "boleto":
+        raise ValueError("Esta opção vale para a fatura que está em boleto.")
+    antiga = str(fat.get("efi_charge_id") or "").strip()
+    if not antiga.isdigit():
+        raise ValueError("Esta fatura não tem boleto na Efí para substituir.")
+    cli = _dados_cliente_cobranca(cur, id_tenant)
+    _exigir_endereco_cartao(cli)
+    from api.efi.efi import cancelar_cobranca, consultar_cobranca, criar_cobranca_cartao
+
+    det = consultar_cobranca(antiga)
+    if det.get("status") == "pago":
+        raise ValueError("Este boleto já foi pago.")
+    plano = obter_plano_db(cur, fat.get("plano_slug") or "") or {}
+    nome = plano.get("nome") or fat.get("plano_slug") or "Plano"
+    cob = criar_cobranca_cartao(
+        nome_cliente=cli["nome_cliente"],
+        documento=cli["documento"],
+        email=cli["email_cobranca"],
+        valor_centavos=int(fat["valor_centavos"] or 0),
+        descricao=f"DropNexo — {nome} ({fat.get('referencia') or id_fatura})",
+        payment_token=payment_token,
+        installments=installments,
+        telefone=cli.get("telefone"),
+        endereco=cli.get("endereco"),
+        custom_id=f"fat-{id_fatura}",
+    )
+    if not cob.get("pago"):
+        raise ValueError(
+            "O cartão ainda não foi aprovado. O boleto desta fatura continua valendo."
+        )
+    cur.execute("SELECT status FROM tbl_fatura WHERE id = %s AND id_tenant = %s", (id_fatura, id_tenant))
+    atual = cur.fetchone()
+    if not atual or atual[0] != "pago":
+        cur.execute(
+            """
+            UPDATE tbl_fatura
+            SET efi_charge_id = %s,
+                forma_pagamento = 'cartao',
+                link_boleto = NULL,
+                codigo_barras = NULL,
+                pix_copia_cola = NULL,
+                pix_qrcode = NULL,
+                atualizado_em = NOW()
+            WHERE id = %s AND id_tenant = %s
+            """,
+            (cob.get("charge_id"), id_fatura, id_tenant),
+        )
+        aplicar_pagamento_fatura(cur, id_fatura, origem="cartao_fatura")
+    texto = "Esta fatura foi paga no cartão. As próximas cobranças continuam no boleto."
+    try:
+        cancelar_cobranca(antiga)
+    except Exception:
+        log.exception("Boleto %s da fatura %s ficou em aberto após o cartão", antiga, id_fatura)
+        texto += " Se o boleto antigo ainda abrir, não pague: esta fatura já está paga no cartão."
+    return {"mensagem": texto}
+
+
+def resumo_assinatura_tenant(cur, id_tenant: int) -> dict:
+    garantir_cobranca_tenant(cur, id_tenant)
+    cur.execute(
+        """
+        SELECT t.plano, COALESCE(NULLIF(tc.plano_slug, ''), t.plano),
+               COALESCE(NULLIF(tc.periodicidade, ''), 'mensal'),
+               COALESCE(tc.forma_pagamento, ''),
+               COALESCE(tc.assinatura_status, ''),
+               tc.cancelado_em, tc.dia_vencimento, tc.efi_subscription_id,
+               t.tipo_negocio
+        FROM tbl_tenant t
+        LEFT JOIN tbl_tenant_cobranca tc ON tc.id_tenant = t.id
+        WHERE t.id = %s
+        """,
+        (id_tenant,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return {}
+    slug = (row[1] or row[0] or "starter").strip().lower()
+    plano = obter_plano_db(cur, slug) or {}
+    from sistema.financeiro.assinaturas_painel import nome_plano_comercial
+
+    periodo = (row[2] or "mensal").strip().lower()
+    status = (row[4] or "").strip().lower()
+    cur.execute(
+        """
+        SELECT id, referencia, valor_centavos, vencimento_em
+        FROM tbl_fatura
+        WHERE id_tenant = %s
+          AND status IN ('pendente', 'vencido')
+          AND lower(COALESCE(forma_pagamento, '')) = 'boleto'
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (id_tenant,),
+    )
+    aberta = cur.fetchone()
+    fatura_aberta = None
+    if aberta:
+        centavos = int(aberta[2] or 0)
+        fatura_aberta = {
+            "id": int(aberta[0]),
+            "referencia": aberta[1] or "",
+            "valor_centavos": centavos,
+            "valor_formatado": f"R$ {centavos / 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+            "vencimento_em": aberta[3].isoformat() if aberta[3] else None,
+        }
+    return {
+        "plano_slug": slug,
+        "plano_nome": nome_plano_comercial(slug, row[8]),
+        "periodicidade": periodo,
+        "forma_pagamento": (row[3] or "").strip().lower(),
+        "assinatura_status": status or ("ativa" if row[7] else ""),
+        "cancelado_em": row[5].isoformat() if row[5] else None,
+        "dia_vencimento": row[6],
+        "recorrencia_efi": bool(row[7]),
+        "valor_centavos": int(plano.get("valor_centavos") or 0),
+        "valor_formatado": f"R$ {int(plano.get('valor_centavos') or 0) / 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+        "pode_cancelar": slug != "starter" and status != "cancelada",
+        "pode_trocar_proximas": bool(row[7]) and status != "cancelada",
+        "fatura_aberta": fatura_aberta,
+        "pode_pagar_esta": fatura_aberta is not None,
+    }
+
+
+def rebaixar_agora_sem_aviso(cur, id_tenant: int) -> dict:
+    """Volta ao Explorar na hora, sem e-mail, e cancela todas as cobranças em aberto na Efí."""
+    garantir_cobranca_tenant(cur, id_tenant)
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        """
+        SELECT COALESCE(efi_subscription_id, ''), COALESCE(assinatura_status, '')
+        FROM tbl_tenant_cobranca
+        WHERE id_tenant = %s
+        """,
+        (int(id_tenant),),
+    )
+    row = cur.fetchone()
+    sub = str(row[0] or "").strip() if row else ""
+    if sub.isdigit():
+        from api.efi.efi import cancelar_assinatura
+
+        try:
+            cancelar_assinatura(sub)
+        except Exception:
+            log.exception("Falha ao cancelar assinatura Efí tenant=%s sub=%s", id_tenant, sub)
+        cur.execute(
+            """
+            UPDATE tbl_tenant_cobranca
+            SET assinatura_status = 'cancelada',
+                cancelado_em = COALESCE(cancelado_em, NOW()),
+                atualizado_em = NOW()
+            WHERE id_tenant = %s
+            """,
+            (int(id_tenant),),
+        )
+
+    cur.execute(
+        """
+        SELECT id FROM tbl_fatura
+        WHERE id_tenant = %s AND status IN ('pendente', 'vencido')
+        ORDER BY id
+        """,
+        (int(id_tenant),),
+    )
+    abertas = [int(r[0]) for r in cur.fetchall()]
+    canceladas: list[int] = []
+    falhas: list[str] = []
+    for fid in abertas:
+        try:
+            cur.execute("SAVEPOINT sp_rebaixar_agora")
+            cancelar_fatura_admin(cur, fid, id_tenant=int(id_tenant))
+            cur.execute("RELEASE SAVEPOINT sp_rebaixar_agora")
+            canceladas.append(fid)
+        except Exception as e:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_rebaixar_agora")
+            except Exception:
+                pass
+            falhas.append(f"#{fid}: {e}")
+            log.exception("Cancelar fatura aberta %s tenant=%s", fid, id_tenant)
+
+    rebaixar_tenant_starter(cur, int(id_tenant), notificar=False)
+    msg = "Conta voltou ao Explorar agora. Nenhum e-mail foi enviado."
+    if canceladas:
+        msg += f" Cobranças em aberto canceladas: {len(canceladas)}."
+    if falhas:
+        msg += " Algumas cobranças não cancelaram na Efí: " + "; ".join(falhas[:5])
+    return {
+        "ok": True,
+        "mensagem": msg,
+        "faturas_canceladas": canceladas,
+        "falhas": falhas,
+    }
+
+
+def cancelar_plano_atual(cur, id_tenant: int) -> dict:
+    """Encerra a recorrência na Efí. O período já pago segue até o fim."""
+    garantir_cobranca_tenant(cur, id_tenant)
+    _encerrar_assinatura_efi(cur, id_tenant)
+    cur.execute(
+        """
+        UPDATE tbl_tenant_cobranca
+        SET assinatura_status = 'cancelada',
+            cancelado_em = COALESCE(cancelado_em, NOW()),
+            atualizado_em = NOW()
+        WHERE id_tenant = %s
+        """,
+        (id_tenant,),
+    )
+    return {
+        "ok": True,
+        "mensagem": (
+            "Assinatura cancelada. Não haverá novas cobranças. "
+            "Cobranças já pagas — inclusive com nota fiscal anexada — permanecem. "
+            "O período já pago continua até o fim e, depois disso, a conta volta ao Explorar."
+        ),
+    }
+
+
+def criar_assinatura_efi_admin(cur, id_tenant: int) -> dict:
+    """
+    Migra assinante legado (renovação DropNexo) para recorrência Efí.
+    A 1ª cobrança na Efí vence no próximo ciclo — não re-cobra o período já pago.
+    Cartão exige token do cliente; nesta ação admin só boleto.
+    """
+    from sistema.financeiro.cupom import (
+        calcular_preco,
+        normalizar_periodo,
+        obter_cupom_beneficio_renovacao,
+    )
+    from sistema.planos.fornecedor_fundador import eh_fundador_ativo
+
+    garantir_cobranca_tenant(cur, id_tenant)
+    garantir_colunas_assinatura(cur)
+    garantir_referencia_fatura(cur)
+
+    if eh_fundador_ativo(cur, int(id_tenant)):
+        raise ValueError("Fornecedor Fundador não gera assinatura na Efí.")
+
+    cur.execute(
+        """
+        SELECT COALESCE(efi_subscription_id, ''), COALESCE(assinatura_status, ''),
+               COALESCE(NULLIF(periodicidade, ''), 'mensal'), COALESCE(forma_pagamento, 'boleto'),
+               COALESCE(NULLIF(plano_slug, ''), '')
+        FROM tbl_tenant_cobranca WHERE id_tenant = %s
+        """,
+        (id_tenant,),
+    )
+    tc = cur.fetchone()
+    if not tc:
+        raise ValueError("Cobrança do tenant não encontrada.")
+    sub_id, st_ass, periodo_raw, forma_raw, plano_tc = tc
+    if str(sub_id or "").strip() and (st_ass or "") != "cancelada":
+        raise ValueError("Este tenant já tem assinatura ativa na Efí.")
+
+    cur.execute("SELECT plano, ativo FROM tbl_tenant WHERE id = %s", (id_tenant,))
+    trow = cur.fetchone()
+    if not trow or not trow[1]:
+        raise ValueError("Tenant inválido ou inativo.")
+    plano_slug = (plano_tc or trow[0] or "").strip().lower()
+    if plano_slug not in PLANOS_PAGOS:
+        raise ValueError("Só planos pagos podem ter assinatura na Efí.")
+
+    forma = (forma_raw or "boleto").strip().lower()
+    if forma == "cartao":
+        raise ValueError(
+            "Forma atual é cartão. Sem o token do cartão não dá para criar a recorrência aqui. "
+            "Peça ao cliente para atualizar o pagamento no Financeiro, ou mude a forma para boleto."
+        )
+    # Pix avulso não gera recorrência Efí de assinatura — usa boleto
+    forma_efi = "boleto"
+
+    periodo = normalizar_periodo(periodo_raw)
+    plano = obter_plano_db(cur, plano_slug)
+    if not plano or int(plano.get("valor_centavos") or 0) <= 0:
+        raise ValueError("Plano sem valor de cobrança.")
+
+    cupom = obter_cupom_beneficio_renovacao(cur, int(id_tenant), periodo, plano_slug=plano_slug)
+    preco = calcular_preco(int(plano["valor_centavos"]), periodo, cupom=cupom)
+    valor_final = int(preco["valor_final_centavos"])
+    if valor_final <= 0:
+        raise ValueError("Valor final zerado (benefício). Não cria assinatura na Efí.")
+
+    cli = _dados_cliente_cobranca(cur, id_tenant)
+    doc = "".join(c for c in (cli.get("documento") or "") if c.isdigit())
+    if len(doc) not in (11, 14):
+        raise ValueError("Tenant sem CPF/CNPJ válido para a Efí.")
+    email = (cli.get("email_cobranca") or "").strip()
+    if not email or "@" not in email:
+        raise ValueError("Tenant sem e-mail de cobrança.")
+
+    cur.execute(
+        """
+        SELECT COALESCE(pago_em, criado_em)::date, COALESCE(meses_cobertos, 1)
+        FROM tbl_fatura
+        WHERE id_tenant = %s AND status IN ('pago', 'bloqueado')
+        ORDER BY pago_em DESC NULLS LAST, id DESC
+        LIMIT 1
+        """,
+        (id_tenant,),
+    )
+    ultimo = cur.fetchone()
+    fim_cobertura = None
+    if ultimo and ultimo[0]:
+        fim_cobertura = adicionar_meses(ultimo[0], max(1, int(ultimo[1] or 1)))
+
+    dia = int(cli.get("dia_vencimento") or 15)
+    venc = proximo_vencimento(dia)
+    if fim_cobertura and venc < fim_cobertura:
+        venc = proximo_vencimento(dia, fim_cobertura)
+
+    ref = referencia_assinatura(periodo, venc)
+    cur.execute(
+        """
+        SELECT id, status FROM tbl_fatura
+        WHERE id_tenant = %s AND referencia = %s AND plano_slug = %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (id_tenant, ref, plano_slug),
+    )
+    ex = cur.fetchone()
+    if ex and ex[1] == "pago":
+        # próximo ciclo depois dessa referência
+        venc = proximo_vencimento(dia, adicionar_meses(venc, max(1, int(preco.get("meses_cobertos") or 1))))
+        ref = referencia_assinatura(periodo, venc)
+        ex = None
+
+    from api.efi.efi import efi_disponivel
+
+    if not efi_disponivel():
+        raise RuntimeError("Efi não configurada no servidor (.env).")
+
+    descricao = f"DropNexo — {plano['nome']} · {preco['periodo_rotulo']} ({ref})"
+    cob = _criar_cobranca_efi(
+        cur,
+        id_tenant=id_tenant,
+        forma=forma_efi,
+        valor_centavos=valor_final,
+        descricao=descricao,
+        vencimento=venc,
+        nome_cliente=cli["nome_cliente"],
+        documento=cli["documento"],
+        email=email,
+        telefone=cli.get("telefone"),
+        endereco=cli.get("endereco"),
+        plano_slug=plano_slug,
+        periodo=periodo,
+        nome_plano=plano["nome"],
+    )
+    if not cob.get("subscription_id"):
+        raise RuntimeError("A Efí não devolveu o ID da assinatura.")
+
+    if ex and ex[1] in ("pendente", "vencido"):
+        fid = int(ex[0])
+        cur.execute(
+            """
+            UPDATE tbl_fatura
+            SET valor_centavos = %s, forma_pagamento = %s, efi_charge_id = %s,
+                link_boleto = %s, codigo_barras = %s, vencimento_em = %s,
+                periodicidade = %s, meses_cobertos = %s,
+                valor_cheio_centavos = %s, desconto_periodo_centavos = %s,
+                desconto_cupom_centavos = %s, atualizado_em = NOW()
+            WHERE id = %s
+            """,
+            (
+                valor_final,
+                forma_efi,
+                cob.get("charge_id"),
+                cob.get("link_boleto"),
+                cob.get("codigo_barras"),
+                venc,
+                periodo,
+                int(preco["meses_cobertos"]),
+                int(preco["valor_cheio_centavos"]),
+                int(preco["desconto_periodo_centavos"]),
+                int(preco["desconto_cupom_centavos"]),
+                fid,
+            ),
+        )
+    else:
+        cur.execute(
+            """
+            INSERT INTO tbl_fatura (
+                id_tenant, referencia, valor_centavos, status, forma_pagamento, plano_slug,
+                efi_charge_id, link_boleto, codigo_barras, vencimento_em, atualizado_em,
+                periodicidade, meses_cobertos, valor_cheio_centavos,
+                desconto_periodo_centavos, desconto_cupom_centavos
+            ) VALUES (
+                %s,%s,%s,'pendente',%s,%s,%s,%s,%s,%s,NOW(),%s,%s,%s,%s,%s
+            ) RETURNING id
+            """,
+            (
+                id_tenant,
+                ref,
+                valor_final,
+                forma_efi,
+                plano_slug,
+                cob.get("charge_id"),
+                cob.get("link_boleto"),
+                cob.get("codigo_barras"),
+                venc,
+                periodo,
+                int(preco["meses_cobertos"]),
+                int(preco["valor_cheio_centavos"]),
+                int(preco["desconto_periodo_centavos"]),
+                int(preco["desconto_cupom_centavos"]),
+            ),
+        )
+        fid = int(cur.fetchone()[0])
+
+    cur.execute(
+        """
+        UPDATE tbl_tenant_cobranca
+        SET efi_subscription_id = %s, efi_plan_id = %s,
+            assinatura_status = 'ativa', cancelado_em = NULL,
+            forma_pagamento = %s, periodicidade = %s, plano_slug = %s,
+            atualizado_em = NOW()
+        WHERE id_tenant = %s
+        """,
+        (
+            str(cob["subscription_id"]),
+            str(cob.get("plan_id") or ""),
+            forma_efi,
+            periodo,
+            plano_slug,
+            id_tenant,
+        ),
+    )
+
+    return {
+        "ok": True,
+        "id_tenant": id_tenant,
+        "id_fatura": fid,
+        "efi_subscription_id": str(cob["subscription_id"]),
+        "referencia": ref,
+        "vencimento": venc.isoformat(),
+        "valor_centavos": valor_final,
+        "mensagem": (
+            f"Assinatura criada na Efí. A 1ª cobrança ({ref}) vence em "
+            f"{venc.strftime('%d/%m/%Y')} — o período já pago não foi re-cobrado."
+        ),
+    }
+
+
+def detalhe_assinatura_admin(cur, id_tenant: int) -> dict:
+    """Resumo da assinatura ativa para o painel do dono."""
+    from sistema.financeiro.assinaturas_painel import (
+        FORMA_LABEL,
+        PERIODO_LABEL,
+        _fmt_data_br,
+        _fmt_reais,
+        _proxima_cobranca_estimada,
+        nome_plano_comercial,
+    )
+
+    garantir_cobranca_tenant(cur, id_tenant)
+    garantir_colunas_assinatura(cur)
+    cur.execute(
+        """
+        SELECT t.id, t.nome, t.slug, t.plano, t.tipo_negocio, t.ativo,
+               COALESCE(NULLIF(tc.periodicidade, ''), 'mensal'),
+               tc.dia_vencimento, tc.forma_pagamento, tc.inicio_cobranca,
+               COALESCE(tc.efi_subscription_id, ''), COALESCE(tc.efi_plan_id, ''),
+               COALESCE(tc.assinatura_status, ''), tc.cancelado_em,
+               tc.email_cobranca
+        FROM tbl_tenant t
+        LEFT JOIN tbl_tenant_cobranca tc ON tc.id_tenant = t.id
+        WHERE t.id = %s
+        """,
+        (id_tenant,),
+    )
+    row = cur.fetchone()
+    if not row:
+        raise ValueError("Tenant não encontrado.")
+    periodo = (row[6] or "mensal").strip().lower()
+    forma = (row[8] or "").strip().lower()
+    sub = str(row[10] or "").strip()
+    st = str(row[12] or "").strip()
+    prox = _proxima_cobranca_estimada(row[7])
+    cur.execute(
+        """
+        SELECT id, referencia, status, valor_centavos, vencimento_em, pago_em, forma_pagamento
+        FROM tbl_fatura WHERE id_tenant = %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (id_tenant,),
+    )
+    fat = cur.fetchone()
+    ultima = None
+    if fat:
+        ultima = {
+            "id_fatura": int(fat[0]),
+            "referencia": fat[1] or "",
+            "status": fat[2] or "",
+            "status_label": STATUS_LABEL.get(fat[2] or "", fat[2] or "—"),
+            "valor": _fmt_reais(fat[3]),
+            "vencimento_br": _fmt_data_br(fat[4]),
+            "pago_br": _fmt_data_br(fat[5]),
+            "forma_label": FORMA_LABEL.get((fat[6] or "").strip().lower(), fat[6] or "—"),
+        }
+    return {
+        "id_tenant": int(row[0]),
+        "nome": (row[1] or "").strip() or f"Tenant #{row[0]}",
+        "slug": row[2] or "",
+        "plano": row[3] or "",
+        "plano_label": nome_plano_comercial(row[3], row[4]),
+        "tipo_negocio": row[4] or "",
+        "ativo": bool(row[5]),
+        "periodicidade": periodo,
+        "periodicidade_label": PERIODO_LABEL.get(periodo, periodo),
+        "dia_vencimento": int(row[7]) if row[7] else None,
+        "forma_pagamento": forma,
+        "forma_label": FORMA_LABEL.get(forma, forma or "—"),
+        "inicio_cobranca_br": _fmt_data_br(row[9]),
+        "efi_subscription_id": sub or "",
+        "efi_plan_id": str(row[11] or ""),
+        "recorrencia_efi": bool(sub) and st != "cancelada",
+        "assinatura_status": st or ("ativa" if sub else "sem_efi"),
+        "assinatura_status_label": (
+            "Ativa na Efí" if sub and st != "cancelada"
+            else ("Cancelada" if st == "cancelada" else "Sem recorrência Efí (legado)")
+        ),
+        "cancelado_br": _fmt_data_br(row[13]),
+        "email_cobranca": row[14] or "",
+        "proxima_cobranca_br": _fmt_data_br(prox),
+        "pode_criar_efi": (not sub or st == "cancelada") and str(row[3] or "").lower() in PLANOS_PAGOS,
+        "pode_cancelar": str(row[3] or "").lower() in PLANOS_PAGOS and st != "cancelada",
+        "ultima_fatura": ultima,
     }
 
 

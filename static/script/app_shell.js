@@ -139,12 +139,37 @@
     const termo = tenantSearch.value.trim().toLowerCase();
     if (!termo) return lista;
     return lista.filter(function (t) {
-      const alvo = [t.nome, t.slug, t.meta, t.papel_label, t.plano, t.tipo_negocio]
+      const alvo = [
+        t.nome,
+        t.slug,
+        t.meta,
+        t.papel_label,
+        t.plano,
+        t.tipo_negocio,
+        t.status_label,
+        t.status,
+      ]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
       return alvo.includes(termo);
     });
+  }
+
+  function fmtDataTenant(iso) {
+    if (!iso) return "—";
+    const s = String(iso).slice(0, 10);
+    const partes = s.split("-");
+    if (partes.length !== 3) return s;
+    return partes[2] + "/" + partes[1] + "/" + partes[0];
+  }
+
+  function linhaStatusTenant(t) {
+    const ativo = t.ativo !== false && String(t.status || "").toLowerCase() !== "inativo";
+    if (ativo) {
+      return "Ativo | abertura " + fmtDataTenant(t.criado_em);
+    }
+    return "Inativo | inativação " + fmtDataTenant(t.inativado_em);
   }
 
   function renderTenantList(itens) {
@@ -165,8 +190,14 @@
     visiveis.forEach(function (t) {
       const li = document.createElement("li");
       const btn = document.createElement("button");
+      const inativo =
+        modoDevSuporte &&
+        (t.ativo === false || String(t.status || "").toLowerCase() === "inativo");
       btn.type = "button";
-      btn.className = "fg-tenant-item" + (t.is_atual ? " is-atual" : "");
+      btn.className =
+        "fg-tenant-item" +
+        (t.is_atual ? " is-atual" : "") +
+        (inativo ? " is-inativo" : "");
       btn.setAttribute("role", "option");
       btn.setAttribute("aria-selected", t.is_atual ? "true" : "false");
       btn.dataset.idTenant = String(t.id);
@@ -198,10 +229,19 @@
 
       btn.appendChild(topo);
       btn.appendChild(meta);
+
+      if (modoDevSuporte) {
+        const statusLinha = document.createElement("span");
+        statusLinha.className =
+          "fg-tenant-item-status" + (inativo ? " is-inativo" : " is-ativo");
+        statusLinha.textContent = linhaStatusTenant(t);
+        btn.appendChild(statusLinha);
+      }
+
       if (t.is_atual) {
         const badge = document.createElement("span");
         badge.className = "fg-tenant-item-badge";
-        badge.textContent = modoDevSuporte ? "Ativo" : "Conta atual";
+        badge.textContent = "Conta atual";
         btn.appendChild(badge);
       }
 
@@ -295,6 +335,25 @@
       const collapsed = sidebar.classList.contains("is-collapsed");
       btnCollapse.textContent = collapsed ? "»" : "«";
       btnCollapse.setAttribute("aria-label", collapsed ? "Expandir menu" : "Recolher menu");
+      if (collapsed) {
+        sidebar.querySelectorAll(".fg-nav-group.is-open").forEach((g) => {
+          g.classList.remove("is-open");
+          const sub = g.querySelector(".fg-nav-sub");
+          const btn = g.querySelector("[data-fg-submenu-toggle]");
+          if (sub) sub.hidden = true;
+          if (btn) btn.setAttribute("aria-expanded", "false");
+        });
+      } else {
+        const ativo = sidebar.querySelector(".fg-nav-subitem.is-active, .fg-nav-parent.is-active");
+        const group = ativo?.closest(".fg-nav-group");
+        if (group) {
+          group.classList.add("is-open");
+          const sub = group.querySelector(".fg-nav-sub");
+          const btn = group.querySelector("[data-fg-submenu-toggle]");
+          if (sub) sub.hidden = false;
+          if (btn) btn.setAttribute("aria-expanded", "true");
+        }
+      }
     });
   }
 
@@ -383,10 +442,20 @@
   const moduloDropdown = document.getElementById("fg-modulo-dropdown");
   const moduloLabel = document.getElementById("fg-modulo-trigger-label");
 
+  const hubSwitcher = document.getElementById("fg-hub-switcher");
+  const hubTrigger = document.getElementById("fg-hub-trigger");
+  const hubDropdown = document.getElementById("fg-hub-dropdown");
+
   function closeModuloMenu() {
     if (!moduloDropdown) return;
     moduloDropdown.hidden = true;
     if (moduloTrigger) moduloTrigger.setAttribute("aria-expanded", "false");
+  }
+
+  function closeHubMenu() {
+    if (!hubDropdown) return;
+    hubDropdown.hidden = true;
+    if (hubTrigger) hubTrigger.setAttribute("aria-expanded", "false");
   }
 
   function toggleModuloMenu() {
@@ -394,8 +463,19 @@
     const abrir = moduloDropdown.hidden;
     closeUserMenu();
     closeTenantMenu();
+    closeHubMenu();
     moduloDropdown.hidden = !abrir;
     moduloTrigger.setAttribute("aria-expanded", abrir ? "true" : "false");
+  }
+
+  function toggleHubMenu() {
+    if (!hubDropdown || !hubTrigger) return;
+    const abrir = hubDropdown.hidden;
+    closeUserMenu();
+    closeTenantMenu();
+    closeModuloMenu();
+    hubDropdown.hidden = !abrir;
+    hubTrigger.setAttribute("aria-expanded", abrir ? "true" : "false");
   }
 
   async function trocarModulo(codigo) {
@@ -406,6 +486,27 @@
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ modulo: codigo }),
+    });
+    const j = await r.json();
+    if (!j.success) {
+      if (window.Util && Util.alertar) Util.alertar(j.message || "Erro", "error");
+      return;
+    }
+    window.location.href = j.redirect || cfg.urlDashboard || "/";
+  }
+
+  async function trocarHub(codigo) {
+    const cfg = window.OSB_SHELL;
+    if (!cfg || !cfg.apiTrocarHub) return;
+    if (cfg.hubAtivo && cfg.hubAtivo === codigo) {
+      closeHubMenu();
+      return;
+    }
+    const r = await fetch(cfg.apiTrocarHub, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ hub: codigo }),
     });
     const j = await r.json();
     if (!j.success) {
@@ -427,15 +528,62 @@
       closeModuloMenu();
       trocarModulo(btn.getAttribute("data-modulo"));
     });
-    document.addEventListener("click", function () {
-      closeModuloMenu();
+  }
+
+  if (hubSwitcher && hubTrigger && hubDropdown) {
+    hubTrigger.addEventListener("click", function (e) {
+      e.stopPropagation();
+      toggleHubMenu();
     });
-    document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") closeModuloMenu();
+    hubDropdown.addEventListener("click", function (e) {
+      const btn = e.target.closest("button[data-hub]");
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeHubMenu();
+      trocarHub(btn.getAttribute("data-hub"));
     });
   }
 
+  document.addEventListener("click", function () {
+    closeModuloMenu();
+    closeHubMenu();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      closeModuloMenu();
+      closeHubMenu();
+    }
+  });
+
   document.addEventListener("DOMContentLoaded", function () {
     carregarAvatarHeader();
+    document.querySelectorAll("[data-fg-submenu-toggle]").forEach((btn) => {
+      const group = btn.closest(".fg-nav-group");
+      if (!group) return;
+      const key = "fg-nav-open:" + (group.getAttribute("data-fg-nav-group") || "");
+      const sub = group.querySelector(".fg-nav-sub");
+      const filhoAtivo = !!group.querySelector(".fg-nav-subitem.is-active");
+      // Sem preferência: abre se um filho está ativo. Com preferência: respeita o clique do usuário.
+      let aberto = filhoAtivo;
+      try {
+        const saved = sessionStorage.getItem(key);
+        if (saved === "0") aberto = false;
+        if (saved === "1") aberto = true;
+      } catch (_) {}
+      group.classList.toggle("is-open", aberto);
+      btn.setAttribute("aria-expanded", aberto ? "true" : "false");
+      if (sub) sub.hidden = !aberto;
+
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const open = group.classList.toggle("is-open");
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+        if (sub) sub.hidden = !open;
+        try {
+          sessionStorage.setItem(key, open ? "1" : "0");
+        } catch (_) {}
+      });
+    });
   });
 })();

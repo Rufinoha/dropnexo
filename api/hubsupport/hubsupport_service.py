@@ -100,17 +100,89 @@ def _log_api(conn, operacao: str, sucesso: bool, mensagem: str = "", http_status
 def _extrair_hubsupport_id(resposta: dict) -> str | None:
     if not isinstance(resposta, dict):
         return None
-    for key in ("id", "hubsupport_id", "chamado_id"):
+    for key in ("interacao_id", "id", "hubsupport_id", "chamado_id"):
         val = resposta.get(key)
-        if val is not None:
-            return str(val)
+        if val is not None and str(val).strip():
+            return str(val).strip()
     data = resposta.get("data")
     if isinstance(data, dict):
-        for key in ("id", "hubsupport_id", "chamado_id"):
+        for key in ("interacao_id", "id", "hubsupport_id", "chamado_id"):
             val = data.get(key)
-            if val is not None:
-                return str(val)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        interacao = data.get("interacao")
+        if isinstance(interacao, dict):
+            for key in ("interacao_id", "id"):
+                val = interacao.get(key)
+                if val is not None and str(val).strip():
+                    return str(val).strip()
     return None
+
+
+def _extrair_nivel_hubsupport(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    for fonte in (payload, payload.get("data") if isinstance(payload.get("data"), dict) else {}):
+        if not isinstance(fonte, dict):
+            continue
+        for key in ("nivel", "nivel_atual", "level"):
+            val = fonte.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip().upper()
+        chamado = fonte.get("chamado")
+        if isinstance(chamado, dict):
+            for key in ("nivel", "nivel_atual", "level"):
+                val = chamado.get(key)
+                if val is not None and str(val).strip():
+                    return str(val).strip().upper()
+    return None
+
+
+def _perguntas_nivel_meta(meta: Any, nivel: str = "N2") -> list[dict]:
+    """Extrai perguntas do GET /meta para um nível (formato flexível)."""
+    if not isinstance(meta, dict):
+        return []
+    nivel_u = (nivel or "N2").strip().upper()
+    candidatos: list[Any] = []
+    data = meta.get("data") if isinstance(meta.get("data"), dict) else meta
+    if isinstance(data, dict):
+        niveis = data.get("niveis") or data.get("levels") or data.get("niveis_atendimento")
+        if isinstance(niveis, list):
+            for item in niveis:
+                if not isinstance(item, dict):
+                    continue
+                codigo = str(
+                    item.get("codigo") or item.get("nivel") or item.get("id") or ""
+                ).strip().upper()
+                if codigo == nivel_u:
+                    candidatos.append(item.get("perguntas") or item.get("questions") or [])
+        elif isinstance(niveis, dict):
+            bloco = niveis.get(nivel_u) or niveis.get(nivel_u.lower())
+            if isinstance(bloco, dict):
+                candidatos.append(bloco.get("perguntas") or bloco.get("questions") or [])
+            elif isinstance(bloco, list):
+                candidatos.append(bloco)
+        bloco_dir = data.get(nivel_u) or data.get(nivel_u.lower())
+        if isinstance(bloco_dir, dict):
+            candidatos.append(bloco_dir.get("perguntas") or bloco_dir.get("questions") or [])
+        elif isinstance(bloco_dir, list):
+            candidatos.append(bloco_dir)
+    out: list[dict] = []
+    for lista in candidatos:
+        if not isinstance(lista, list):
+            continue
+        for i, p in enumerate(lista):
+            if isinstance(p, str) and p.strip():
+                out.append({"id": f"p{i+1}", "texto": p.strip()[:300]})
+            elif isinstance(p, dict):
+                texto = str(p.get("texto") or p.get("pergunta") or p.get("label") or "").strip()
+                if not texto:
+                    continue
+                pid = str(p.get("id") or p.get("codigo") or f"p{i+1}").strip()[:40]
+                out.append({"id": pid, "texto": texto[:300]})
+        if out:
+            break
+    return out
 
 
 def _salvar_map(
@@ -313,7 +385,13 @@ _NOME_CONTA = "COALESCE(NULLIF(TRIM(t.nome_fantasia), ''), NULLIF(TRIM(t.nome), 
 
 
 def _operador_suporte(cur, id_usuario: int, id_tenant: int) -> bool:
-    """Dono de fornecedor/híbrido com o interruptor ligado vê os chamados de todas as contas."""
+    """Fornecedor/híbrido com acesso_chamados vê os chamados de todas as contas.
+
+    Aceita:
+    - dono real com vínculo em tbl_usuario_tenant; ou
+    - DEV / Acesso suporte / Acesso ao tenant que entrou nessa conta (sessão
+      sintética), para o menu/lista não sumirem ao usar \"Entrar no tenant\".
+    """
     try:
         from flask import has_request_context
 
@@ -321,28 +399,46 @@ def _operador_suporte(cur, id_usuario: int, id_tenant: int) -> bool:
             return False
     except Exception:
         return False
-    if (session.get("perfil_codigo") or "").strip().lower() != "dono":
-        return False
-    if (session.get("tenant_tipo_negocio") or "").strip().lower() not in ("fornecedor", "hibrido"):
-        return False
     if int(session.get("id_tenant") or 0) != int(id_tenant):
         return False
+    from sistema.financeiro.comissao import acesso_chamados_ativo
+
+    if not acesso_chamados_ativo(cur, id_tenant):
+        return False
+
     cur.execute(
         """
         SELECT 1
         FROM tbl_usuario_tenant ut
         JOIN tbl_perfil p ON p.id = ut.id_perfil
+        JOIN tbl_tenant t ON t.id = ut.id_tenant
         WHERE ut.id_usuario = %s AND ut.id_tenant = %s AND ut.ativo = TRUE
           AND lower(p.codigo) = 'dono'
+          AND lower(COALESCE(t.tipo_negocio, '')) IN ('fornecedor', 'hibrido')
         LIMIT 1
         """,
         (int(id_usuario), int(id_tenant)),
     )
-    if not cur.fetchone():
-        return False
-    from sistema.financeiro.comissao import acesso_chamados_ativo
+    if cur.fetchone():
+        return True
 
-    return acesso_chamados_ativo(cur, id_tenant)
+    # Entrou via switcher (DEV / acesso_suporte / acesso_tenant) sem vínculo real.
+    if not (
+        session.get("eh_desenvolvedor")
+        or session.get("acesso_suporte")
+        or session.get("acesso_tenant")
+    ):
+        return False
+    cur.execute(
+        """
+        SELECT 1 FROM tbl_tenant
+         WHERE id = %s
+           AND lower(COALESCE(tipo_negocio, '')) IN ('fornecedor', 'hibrido')
+         LIMIT 1
+        """,
+        (int(id_tenant),),
+    )
+    return bool(cur.fetchone())
 
 
 def _chamado_autorizado(conn, id_usuario: int, id_tenant: int, external_id: str) -> bool:
@@ -407,7 +503,7 @@ def listar_chamados_tenant(
                    c.ultima_interacao_preview, c.criado_em, c.ultima_interacao_em,
                    c.atualizado_em, c.id_usuario, {_NOME_CONTA} AS tenant_nome
             FROM tbl_hubsupport_chamado c
-            JOIN tbl_tenant t ON t.id = c.id_tenant
+            LEFT JOIN tbl_tenant t ON t.id = c.id_tenant
             ORDER BY CASE
                        WHEN c.status = 'aguardando_suporte' THEN 0
                        WHEN c.status IN ('fechado', 'cancelado') THEN 2
@@ -737,9 +833,39 @@ def detalhar_chamado(conn, id_usuario: int, id_tenant: int, external_id: str) ->
         ordenar_anexos_mais_recentes,
     )
 
+    operador = _operador_suporte(cur, id_usuario, id_tenant)
     thread = _listar_interacoes_cache(conn, external_id)
+    if not operador:
+        # Linhas internas (ex.: encaminhamento N2) só para a equipe de suporte.
+        thread = [
+            m
+            for m in thread
+            if str(m.get("tipo_autor") or "").lower() not in {"interno", "sistema"}
+        ]
     anexos_chamado = ordenar_anexos_mais_recentes(
         mesclar_anexos(consolidar_anexos_thread(thread), listar_anexos_disco(external_id))
+    )
+
+    nivel = None
+    n2_perguntas: list[dict] = []
+    if operador and _normalizar_status(status) not in STATUS_SEM_RESPOSTA:
+        client = HubSupportClient(conn=conn)
+        if client.configurado():
+            try:
+                rem = client.detalhar_chamado(external_id)
+                nivel = _extrair_nivel_hubsupport(rem)
+            except HubSupportError as e:
+                logger.info("HubSupport detalhe (nível) indisponível: %s", e)
+            try:
+                n2_perguntas = _perguntas_nivel_meta(client.meta_niveis(), "N2")
+            except HubSupportError as e:
+                logger.info("HubSupport meta (N2) indisponível: %s", e)
+
+    nivel_u = (nivel or "").upper()
+    pode_encaminhar_n2 = bool(
+        operador
+        and _normalizar_status(status) not in STATUS_SEM_RESPOSTA
+        and nivel_u not in {"N2", "N3"}
     )
 
     return {
@@ -754,9 +880,13 @@ def detalhar_chamado(conn, id_usuario: int, id_tenant: int, external_id: str) ->
         "prioridade": prioridade,
         "prioridade_label": PRIORIDADE_LABEL.get(prioridade, prioridade),
         "pode_responder": status not in STATUS_SEM_RESPOSTA,
+        "pode_fechar": _normalizar_status(status) in ("em_atendimento", "em_andamento"),
         "solicitante_nome": solicitante_nome,
         "tenant_nome": row[8] or "",
-        "operador": _operador_suporte(cur, id_usuario, id_tenant),
+        "operador": operador,
+        "nivel": nivel_u or None,
+        "pode_encaminhar_n2": pode_encaminhar_n2,
+        "n2_perguntas": n2_perguntas,
         "data_abertura": _fmt_data_iso(row[6]),
         "data_ultima_interacao": _fmt_data_iso(row[7]),
         "interacoes": thread,
@@ -802,13 +932,28 @@ def responder_chamado(
     garantir_provisionamento(conn, id_usuario, id_tenant)
     usuario = _carregar_usuario(conn, id_usuario)
     client = HubSupportClient(conn=conn)
-    operador = _operador_suporte(conn.cursor(), id_usuario, id_tenant)
-    nome_autor = NOME_SUPORTE if operador else ((usuario.get("nome") or "").strip() or "Você")
+    cur_op = conn.cursor()
+    operador = _operador_suporte(cur_op, id_usuario, id_tenant)
+    if operador:
+        from sistema.financeiro.comissao import nome_suporte_tenant
+
+        nome_autor = nome_suporte_tenant(cur_op, id_tenant, fallback=NOME_SUPORTE)
+    else:
+        nome_autor = (usuario.get("nome") or "").strip() or "Você"
     tipo_autor = "agente" if operador else "cliente"
 
     if corpo:
         try:
-            resp = client.criar_interacao(external_id, corpo)
+            if operador:
+                resp = client.criar_interacao(
+                    external_id,
+                    corpo,
+                    papel="suporte",
+                    autor_nome=nome_autor,
+                    proximo_status="aguardando_cliente",
+                )
+            else:
+                resp = client.criar_interacao(external_id, corpo)
         except HubSupportError as e:
             _log_api(conn, "responder_chamado", False, str(e), e.status_code)
             raise
@@ -826,12 +971,19 @@ def responder_chamado(
         _log_api(conn, "anexo_chamado", False, str(e), e.status_code)
         raise
 
+    hs_id = _extrair_hubsupport_id(resp if isinstance(resp, dict) else {})
+    if not hs_id:
+        # Sem id externo, o webhook não consegue deduplicar — gera id estável local.
+        hs_id = str(uuid.uuid4())
+        logger.warning(
+            "HubSupport não devolveu interacao_id ao responder %s; usando id local.",
+            external_id,
+        )
     _append_interacao_cache(
         conn,
         external_id,
         {
-            "interacao_id": _extrair_hubsupport_id(resp if isinstance(resp, dict) else {})
-            or str(uuid.uuid4()),
+            "interacao_id": hs_id,
             "tipo_autor": tipo_autor,
             "nome_autor": nome_autor,
             "corpo": corpo,
@@ -851,7 +1003,8 @@ def responder_chamado(
     if status_antes in STATUS_SEM_RESPOSTA:
         status_novo = status_antes
     elif operador:
-        status_novo = "em_atendimento"
+        # Espelha o padrão do HubSupport (papel suporte → aguardando_cliente).
+        status_novo = "aguardando_cliente"
     elif status_antes == "aberto":
         status_novo = "aberto"
     else:
@@ -871,6 +1024,130 @@ def responder_chamado(
         _notificar_status_chamado(conn, external_id, "em_atendimento")
     _log_api(conn, "responder_chamado", True, external_id, 200)
     return {"ok": True, "external_id": external_id, "anexos": anexos_meta}
+
+
+def encaminhar_n2(
+    conn,
+    id_usuario: int,
+    id_tenant: int,
+    external_id: str,
+    *,
+    pediu: str,
+    feito: str,
+    falta: str,
+    respostas: dict | list | None = None,
+) -> dict:
+    """Operador de suporte encaminha o chamado ao N2 (H74) via HubSupport."""
+    external_id = (external_id or "").strip()
+    if not external_id.startswith(f"{PREFIX}:chamado:"):
+        external_id = external_id_chamado(external_id)
+
+    cur = conn.cursor()
+    if not _operador_suporte(cur, id_usuario, id_tenant):
+        raise HubSupportError("Apenas o operador de suporte pode encaminhar ao N2.", status_code=403)
+    if not _chamado_autorizado(conn, id_usuario, id_tenant, external_id):
+        raise HubSupportError("Chamado não encontrado ou acesso negado.", status_code=403)
+
+    pediu = (pediu or "").strip()[:500]
+    feito = (feito or "").strip()[:500]
+    falta = (falta or "").strip()[:500]
+    if not pediu or not feito or not falta:
+        raise HubSupportError(
+            "Preencha os três campos: o que o cliente pediu, o que já foi feito e o que falta.",
+            status_code=422,
+        )
+
+    from sistema.financeiro.comissao import nome_suporte_tenant
+
+    autor_nome = nome_suporte_tenant(cur, id_tenant, fallback=NOME_SUPORTE)
+    client = HubSupportClient(conn=conn)
+    try:
+        resp = client.mudar_nivel(
+            external_id,
+            "N2",
+            pediu,
+            feito,
+            falta,
+            respostas=respostas,
+            autor_nome=autor_nome,
+        )
+    except HubSupportError as e:
+        _log_api(conn, "encaminhar_n2", False, str(e), e.status_code)
+        raise
+
+    # Só após sucesso no HubSupport: log + linha interna (equipe).
+    _append_interacao_cache(
+        conn,
+        external_id,
+        {
+            "interacao_id": f"n2:{uuid.uuid4()}",
+            "tipo_autor": "interno",
+            "nome_autor": autor_nome,
+            "corpo": f"Encaminhado à H74 (N2): {falta}",
+        },
+    )
+    cur.execute(
+        """
+        UPDATE tbl_hubsupport_chamado
+        SET ultima_interacao_preview = %s,
+            ultima_interacao_em = NOW(),
+            atualizado_em = NOW()
+        WHERE external_id = %s
+        """,
+        (f"Encaminhado à H74 (N2): {falta}"[:240], external_id),
+    )
+    _log_api(conn, "encaminhar_n2", True, external_id, 200)
+    nivel = _extrair_nivel_hubsupport(resp if isinstance(resp, dict) else {}) or "N2"
+    return {"ok": True, "external_id": external_id, "nivel": nivel}
+
+
+def fechar_chamado(
+    conn,
+    id_usuario: int,
+    id_tenant: int,
+    external_id: str,
+) -> dict:
+    """Fecha o chamado localmente e no HubSupport. Só se status = em atendimento."""
+    external_id = (external_id or "").strip()
+    if not external_id.startswith(f"{PREFIX}:chamado:"):
+        external_id = external_id_chamado(external_id)
+
+    if not _chamado_autorizado(conn, id_usuario, id_tenant, external_id):
+        raise HubSupportError("Chamado não encontrado ou acesso negado.", status_code=403)
+
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT status FROM tbl_hubsupport_chamado WHERE external_id = %s",
+        (external_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        raise HubSupportError("Chamado não encontrado.", status_code=404)
+
+    status_atual = _normalizar_status(row[0])
+    if status_atual in STATUS_SEM_RESPOSTA:
+        raise HubSupportError("Este chamado já está fechado.")
+    if status_atual not in ("em_atendimento", "em_andamento"):
+        raise HubSupportError(
+            "Só é possível fechar chamados em atendimento. "
+            f"Status atual: {STATUS_LABEL.get(status_atual or '', status_atual or '—')}."
+        )
+
+    client = HubSupportClient(conn=conn)
+    try:
+        client.fechar_chamado(external_id)
+    except HubSupportError as e:
+        _log_api(conn, "fechar_chamado", False, str(e), e.status_code)
+        raise
+
+    _atualizar_chamado_webhook(conn, external_id, status="fechado")
+    _log_api(conn, "fechar_chamado", True, external_id, 200)
+    return {
+        "ok": True,
+        "external_id": external_id,
+        "status": "fechado",
+        "status_label": STATUS_LABEL["fechado"],
+    }
 
 
 def webhook_delivery_processado(conn, delivery_id: str) -> bool:
@@ -1060,11 +1337,12 @@ def processar_webhook(
     )
 
     if evento == "chamado.interacao.criada":
-        tipo_autor = str(data.get("tipo_autor") or "").lower()
+        tipo_autor = str(data.get("tipo_autor") or data.get("papel") or "").lower()
         corpo = (data.get("corpo") or "").strip()
         if tipo_autor == "cliente":
             return {"message": "Interação de cliente ignorada (origem local).", "evento": evento}
-        if tipo_autor != "agente" or not ext:
+        # "suporte" = operador DropNexo / equipe HubSupport (mesmo papel agente no cache).
+        if tipo_autor not in {"agente", "suporte"} or not ext:
             return {"message": "Interação ignorada.", "evento": evento}
         cur = conn.cursor()
         cur.execute("SELECT 1 FROM tbl_hubsupport_chamado WHERE external_id = %s LIMIT 1", (ext,))
@@ -1097,6 +1375,8 @@ def processar_webhook(
         if not corpo and not anexos_meta:
             return {"message": "Interação sem conteúdo.", "evento": evento}
 
+        # Dedup: se já gravamos localmente com o mesmo interacao_id (resposta do operador),
+        # _append_interacao_cache só atualiza anexos/corpo — não cria bolha duplicada.
         _append_interacao_cache(
             conn,
             ext,
@@ -1109,10 +1389,16 @@ def processar_webhook(
                 "anexos": anexos_meta,
             },
         )
+        status_wh = (
+            data.get("status")
+            or data.get("novo_status")
+            or data.get("proximo_status")
+            or "em_atendimento"
+        )
         _atualizar_chamado_webhook(
             conn,
             ext,
-            status="em_atendimento",
+            status=status_wh,
             protocolo=data.get("protocolo"),
             preview=corpo or (anexos_meta[0].get("nome") if anexos_meta else None),
             preservar_aguardando_suporte=False,
