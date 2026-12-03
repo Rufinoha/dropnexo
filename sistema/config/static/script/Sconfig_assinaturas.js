@@ -102,6 +102,11 @@
     return `<div class="Asf_Acoes"><button type="button" class="Asf_MenuBtn" data-asf-menu-ativa="1" aria-label="Ações da assinatura" aria-haspopup="menu" title="Ações" data-tenant="${esc(a.id_tenant)}" data-nome="${esc(a.nome)}" data-slug="${esc(a.slug || "")}" data-efi="${efi}" data-criar-efi="${criar}" data-cancelar="${cancelar}">⋮</button></div>`;
   }
 
+  function btnMenuCobNaoEmitida(a) {
+    const forma = String(a.forma_pagamento || "").toLowerCase();
+    return `<div class="Asf_Acoes"><button type="button" class="Asf_MenuBtn" data-asf-menu-cob="1" aria-label="Ações da cobrança" aria-haspopup="menu" title="Ações" data-tenant="${esc(a.id_tenant)}" data-nome="${esc(a.nome)}" data-forma="${esc(forma)}">⋮</button></div>`;
+  }
+
   function badgeStatus(a) {
     const grupo = String(a.status_grupo || "").toLowerCase();
     const st = String(a.status || "").toLowerCase();
@@ -284,15 +289,7 @@
             status_label: a.status_label,
           });
         } else if (stGrupo === "nao_emitida") {
-          const rotulo =
-            a.forma_pagamento === "cartao" || a.forma_pagamento === "credit_card"
-              ? "Sincronizar"
-              : "Emitir cobrança";
-          menu = `<div class="Asf_Acoes"><button type="button" class="Cl_BtnPrimario Asf_BtnEmitir" data-emitir-cob="1" data-tenant="${esc(
-            a.id_tenant
-          )}" data-nome="${esc(a.nome)}" data-forma="${esc(a.forma_pagamento || "")}" title="${esc(
-            rotulo
-          )}">${esc(rotulo)}</button></div>`;
+          menu = btnMenuCobNaoEmitida(a);
         }
         const formaExtra =
           a.forma_pagamento === "cartao" || a.forma_pagamento === "credit_card"
@@ -1060,7 +1057,7 @@
   let menuAbertoEm = 0;
 
   function fecharMenus() {
-    ["asf_menu", "asf_menu_ativa"].forEach((id) => {
+    ["asf_menu", "asf_menu_ativa", "asf_menu_cob"].forEach((id) => {
       const menu = el(id);
       if (menu) menu.hidden = true;
     });
@@ -1087,6 +1084,7 @@
     const menu = el("asf_menu");
     if (!menu) return;
     el("asf_menu_ativa") && (el("asf_menu_ativa").hidden = true);
+    el("asf_menu_cob") && (el("asf_menu_cob").hidden = true);
     const grupo = String(btn.getAttribute("data-status-grupo") || "aberto").toLowerCase();
     const btnLembrete = menu.querySelector('[data-acao="lembrete"]');
     const btnCancelar = menu.querySelector('[data-acao="cancelar"]');
@@ -1102,12 +1100,27 @@
     const menu = el("asf_menu_ativa");
     if (!menu) return;
     el("asf_menu") && (el("asf_menu").hidden = true);
+    el("asf_menu_cob") && (el("asf_menu_cob").hidden = true);
     const btnCriar = menu.querySelector('[data-acao-ativa="criar_efi"]');
     const btnCancelar = menu.querySelector('[data-acao-ativa="cancelar_assinatura"]');
     if (btnCriar) btnCriar.hidden = btn.getAttribute("data-criar-efi") !== "1";
     if (btnCancelar) btnCancelar.hidden = btn.getAttribute("data-cancelar") !== "1";
     menuAlvo = btn;
     menuTipo = "ativa";
+    posicionarMenu(menu, btn);
+  }
+
+  function abrirMenuCob(btn) {
+    const menu = el("asf_menu_cob");
+    if (!menu) return;
+    el("asf_menu") && (el("asf_menu").hidden = true);
+    el("asf_menu_ativa") && (el("asf_menu_ativa").hidden = true);
+    const forma = String(btn.getAttribute("data-forma") || "").toLowerCase();
+    const isCartao = forma === "cartao" || forma === "credit_card";
+    const btnEmitir = el("asf_menu_cob_emitir");
+    if (btnEmitir) btnEmitir.textContent = isCartao ? "Sincronizar com Efí" : "Emitir cobrança";
+    menuAlvo = btn;
+    menuTipo = "cob";
     posicionarMenu(menu, btn);
   }
 
@@ -1489,6 +1502,16 @@
         }
         return;
       }
+      const menuBtnCob = ev.target.closest("[data-asf-menu-cob]");
+      if (menuBtnCob) {
+        ev.stopPropagation();
+        if (menuAlvo === menuBtnCob && menuTipo === "cob" && el("asf_menu_cob") && !el("asf_menu_cob").hidden) {
+          fecharMenus();
+        } else {
+          abrirMenuCob(menuBtnCob);
+        }
+        return;
+      }
       const acaoFat = ev.target.closest("#asf_menu [data-acao]");
       if (acaoFat && menuAlvo && menuTipo === "fatura") {
         const alvo = menuAlvo;
@@ -1510,7 +1533,25 @@
         acaoAtiva(acao, alvo);
         return;
       }
-      if (!ev.target.closest("#asf_menu") && !ev.target.closest("#asf_menu_ativa")) fecharMenus();
+      const acaoCob = ev.target.closest("#asf_menu_cob [data-acao-cob]");
+      if (acaoCob && menuAlvo && menuTipo === "cob") {
+        const alvo = menuAlvo;
+        const acao = acaoCob.getAttribute("data-acao-cob");
+        fecharMenus();
+        const falha = (e) => {
+          if (window.Swal) Swal.fire("Erro", e.message || "Não foi possível concluir.", "error");
+        };
+        if (acao === "emitir") emitirCobrancaTenant(alvo).catch(falha);
+        else if (acao === "detalhe") verDetalheTenant(alvo).catch(falha);
+        return;
+      }
+      if (
+        !ev.target.closest("#asf_menu") &&
+        !ev.target.closest("#asf_menu_ativa") &&
+        !ev.target.closest("#asf_menu_cob")
+      ) {
+        fecharMenus();
+      }
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") fecharMenus();
@@ -1535,13 +1576,6 @@
     el("asf_ano_cancel")?.addEventListener("change", carregar);
     el("asf_btnSyncEfi")?.addEventListener("click", sincronizarEfi);
     el("asf_btnSyncCob")?.addEventListener("click", sincronizarEfi);
-    document.addEventListener("click", (ev) => {
-      const btnEmit = ev.target.closest("[data-emitir-cob]");
-      if (btnEmit) {
-        ev.preventDefault();
-        emitirCobrancaTenant(btnEmit);
-      }
-    });
     el("asf_cob_busca")?.addEventListener("input", () => {
       filtroCobBusca = (el("asf_cob_busca")?.value || "").trim().toLowerCase();
       if (cache) renderCobrancas(cache.cobrancas);

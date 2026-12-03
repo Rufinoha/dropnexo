@@ -464,24 +464,112 @@ def _urls_fotos_ml(item: dict) -> list[str]:
     return urls[:10]
 
 
+def _ids_itens_vendedor(token: str, ml_user_id: int, *, max_ids: int = 5000) -> list[str]:
+    """Coleta IDs de anúncios do vendedor via /users/{id}/items/search.
+
+    1) Paginação offset limpa (sem orders) — passo fixo = limit.
+    2) Se total > 1000 ou offset for rejeitado, usa search_type=scan + scroll_id.
+    """
+    path = f"/users/{int(ml_user_id)}/items/search"
+    limit = 50
+    max_ids = max(50, min(int(max_ids or 5000), 10000))
+    ids: list[str] = []
+    seen: set[str] = set()
+
+    def _push(batch: list[str]) -> None:
+        for x in batch:
+            sid = str(x or "").strip()
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            ids.append(sid)
+
+    def _via_offset() -> tuple[list[str], int, bool]:
+        """Retorna (ids, total, precisa_scan)."""
+        local: list[str] = []
+        local_seen: set[str] = set()
+        offset = 0
+        total = 0
+        while offset < max_ids:
+            try:
+                data = _api_token(
+                    token,
+                    "GET",
+                    path,
+                    params={"limit": limit, "offset": offset},
+                )
+            except ErroImportMl as e:
+                msg = str(e).lower()
+                if "invalid limit and offset" in msg:
+                    return local, total, True
+                raise
+            batch = [str(x) for x in (data.get("results") or []) if x is not None]
+            paging = data.get("paging") or {}
+            total = int(paging.get("total") or total or 0)
+            for x in batch:
+                if x not in local_seen:
+                    local_seen.add(x)
+                    local.append(x)
+            if not batch:
+                break
+            offset += limit  # passo fixo (= limit), não len(batch)
+            if total and offset >= total:
+                break
+            if total > 1000 and offset >= 1000:
+                # API clássica corta em ~1000; o restante vem via scan
+                return local, total, True
+        return local, total, False
+
+    def _via_scan(ja_tem: list[str]) -> list[str]:
+        out = list(ja_tem)
+        out_seen = set(ja_tem)
+        scroll_id = None
+        # scroll_id expira em ~5 min; páginas curtas
+        for _ in range(0, max_ids, limit):
+            params: dict[str, Any] = {"search_type": "scan", "limit": limit}
+            if scroll_id:
+                params["scroll_id"] = scroll_id
+            data = _api_token(token, "GET", path, params=params)
+            batch = [str(x) for x in (data.get("results") or []) if x is not None]
+            scroll_id = data.get("scroll_id") or scroll_id
+            for x in batch:
+                if x not in out_seen:
+                    out_seen.add(x)
+                    out.append(x)
+            if not batch or not scroll_id:
+                break
+            if len(out) >= max_ids:
+                break
+        return out
+
+    coletados, total, precisa_scan = _via_offset()
+    _push(coletados)
+    if precisa_scan or (total and total > len(ids)):
+        try:
+            _push(_via_scan(ids))
+        except ErroImportMl:
+            if not ids:
+                raise
+            _log.exception(
+                "ML items/search scan falhou após offset (user=%s, já=%s)",
+                ml_user_id,
+                len(ids),
+            )
+    return ids[:max_ids]
+
+
 def listar_itens_pai(token: str, ml_user_id: int) -> list[dict[str, Any]]:
     """Lista anúncios do vendedor (todos os status). Retorna só pais (itens)."""
-    ids: list[str] = []
-    offset = 0
-    while True:
-        data = _api_token(
-            token,
-            "GET",
-            f"/users/{int(ml_user_id)}/items/search",
-            params={"offset": offset, "limit": 50, "orders": "last_updated_desc"},
-        )
-        batch = [str(x) for x in (data.get("results") or [])]
-        ids.extend(batch)
-        paging = data.get("paging") or {}
-        total = int(paging.get("total") or 0)
-        offset += len(batch)
-        if not batch or offset >= total or offset >= 2000:
-            break
+    try:
+        ids = _ids_itens_vendedor(token, int(ml_user_id))
+    except ErroImportMl as e:
+        msg = str(e)
+        if "Invalid limit and offset" in msg or "invalid limit and offset" in msg.lower():
+            raise ErroImportMl(
+                "Não foi possível listar os anúncios no Mercado Livre (paginação rejeitada). "
+                "Tente desconectar e conectar de novo; se persistir, fale com o suporte."
+            ) from e
+        raise
 
     out: list[dict[str, Any]] = []
     for i in range(0, len(ids), 20):

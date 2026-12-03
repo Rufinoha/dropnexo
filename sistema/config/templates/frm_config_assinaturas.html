@@ -585,6 +585,11 @@
   <button type="button" data-acao-ativa="cancelar_agora" class="is-perigo" role="menuitem">Cancelar agora</button>
 </div>
 
+<div class="Asf_Menu" id="asf_menu_cob" hidden role="menu">
+  <button type="button" data-acao-cob="emitir" id="asf_menu_cob_emitir" role="menuitem">Emitir cobrança</button>
+  <button type="button" data-acao-cob="detalhe" role="menuitem">Ver detalhes</button>
+</div>
+
 <dialog class="Asf_Modal" id="asf_modal" aria-labelledby="asf_modal_titulo">
   <div class="Asf_ModalHead">
     <h3 id="asf_modal_titulo">Cobrança</h3>
@@ -607,5 +612,5 @@
   "apiAnexarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/",
   "apiBaixarNf": url_for("config.assinaturas_faturamento_pagina") ~ "/fatura/"
 } | tojson }}</script>
-<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=34"></script>
+<script defer src="{{ url_for('config.static', filename='script/Sconfig_assinaturas.js') }}?v=35"></script>
 {% endblock %}
