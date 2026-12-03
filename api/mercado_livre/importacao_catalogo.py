@@ -558,47 +558,113 @@ def _ids_itens_vendedor(token: str, ml_user_id: int, *, max_ids: int = 5000) -> 
     return ids[:max_ids]
 
 
+def _corpo_item_multiget(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """Normaliza entrada de /items/bulk ou /items?ids= → body do item."""
+    if not isinstance(entry, dict):
+        return None
+    status = entry.get("status_code", entry.get("code", 200))
+    try:
+        status_i = int(status)
+    except (TypeError, ValueError):
+        status_i = 200
+    if status_i >= 400:
+        return None
+    body = entry.get("body") if isinstance(entry.get("body"), dict) else None
+    if not body and entry.get("id") and entry.get("title"):
+        body = entry
+    if not isinstance(body, dict) or not body.get("id"):
+        return None
+    return body
+
+
+def _buscar_itens_detalhe(token: str, ids: list[str]) -> list[dict[str, Any]]:
+    """Detalhes dos anúncios: bulk → legado multiget → GET individual (rede de segurança)."""
+    if not ids:
+        return []
+    ids_q = ",".join(ids)
+    multi = None
+    for path in (f"/items/bulk?ids={ids_q}", f"/items?ids={ids_q}"):
+        try:
+            multi = _api_token(token, "GET", path)
+            break
+        except ErroImportMl as e:
+            msg = str(e).lower()
+            if "resourcedeprecated" in msg or "resource deprecated" in msg:
+                continue
+            if path.startswith("/items/bulk") and ("404" in msg or "not_found" in msg):
+                continue
+            # Outro erro no bulk: ainda tenta o próximo path / individual
+            _log.warning("ML multiget %s falhou: %s", path.split("?")[0], e)
+            continue
+
+    out: list[dict[str, Any]] = []
+    if isinstance(multi, list):
+        for entry in multi:
+            body = _corpo_item_multiget(entry) if isinstance(entry, dict) else None
+            if body:
+                out.append(body)
+
+    # Fallback: item a item (GET /items/{id} permanece válido na doc ML)
+    faltam = [i for i in ids if str(i) not in {str(b.get("id")) for b in out}]
+    for item_id in faltam:
+        try:
+            item = _api_token(token, "GET", f"/items/{item_id}")
+        except ErroImportMl as e:
+            _log.warning("ML GET /items/%s falhou: %s", item_id, e)
+            continue
+        if isinstance(item, dict) and item.get("id"):
+            out.append(item)
+    return out
+
+
+def _resumo_item_lista(body: dict[str, Any]) -> dict[str, Any]:
+    pics = body.get("pictures") or []
+    thumb = ""
+    if pics and isinstance(pics[0], dict):
+        thumb = pics[0].get("secure_url") or pics[0].get("url") or ""
+    vars_ = body.get("variations") or []
+    return {
+        "id": str(body.get("id")),
+        "titulo": body.get("title") or "",
+        "status": body.get("status") or "",
+        "preco": body.get("price"),
+        "estoque": body.get("available_quantity"),
+        "sku": _sku_de_item(body),
+        "thumbnail": thumb,
+        "qtd_variacoes": len(vars_) if isinstance(vars_, list) else 0,
+        "categoria_id": body.get("category_id") or "",
+    }
+
+
 def listar_itens_pai(token: str, ml_user_id: int) -> list[dict[str, Any]]:
     """Lista anúncios do vendedor (todos os status). Retorna só pais (itens)."""
     try:
         ids = _ids_itens_vendedor(token, int(ml_user_id))
     except ErroImportMl as e:
         msg = str(e)
-        if "Invalid limit and offset" in msg or "invalid limit and offset" in msg.lower():
+        low = msg.lower()
+        if "invalid limit and offset" in low:
             raise ErroImportMl(
                 "Não foi possível listar os anúncios no Mercado Livre (paginação rejeitada). "
                 "Tente desconectar e conectar de novo; se persistir, fale com o suporte."
+            ) from e
+        if "resourcedeprecated" in low or "resource deprecated" in low:
+            raise ErroImportMl(
+                "O Mercado Livre bloqueou a busca de anúncios deste app (ResourceDeprecated). "
+                "No painel de desenvolvedores ML, confira se a API de Itens/Buscas está ativa "
+                "no aplicativo de produção."
             ) from e
         raise
 
     out: list[dict[str, Any]] = []
     for i in range(0, len(ids), 20):
-        chunk = ids[i : i + 20]
-        multi = _api_token(token, "GET", f"/items?ids={','.join(chunk)}")
-        if not isinstance(multi, list):
-            continue
-        for entry in multi:
-            body = entry.get("body") if isinstance(entry, dict) else None
-            if not isinstance(body, dict) or not body.get("id"):
-                continue
-            pics = body.get("pictures") or []
-            thumb = ""
-            if pics and isinstance(pics[0], dict):
-                thumb = pics[0].get("secure_url") or pics[0].get("url") or ""
-            vars_ = body.get("variations") or []
-            out.append(
-                {
-                    "id": str(body.get("id")),
-                    "titulo": body.get("title") or "",
-                    "status": body.get("status") or "",
-                    "preco": body.get("price"),
-                    "estoque": body.get("available_quantity"),
-                    "sku": _sku_de_item(body),
-                    "thumbnail": thumb,
-                    "qtd_variacoes": len(vars_) if isinstance(vars_, list) else 0,
-                    "categoria_id": body.get("category_id") or "",
-                }
-            )
+        for body in _buscar_itens_detalhe(token, ids[i : i + 20]):
+            out.append(_resumo_item_lista(body))
+    if ids and not out:
+        raise ErroImportMl(
+            "A conta conectou, mas nenhum anúncio pôde ser lido na API do Mercado Livre. "
+            "Tente desconectar/conectar de novo; se persistir, fale com o suporte."
+        )
     return out
 
 

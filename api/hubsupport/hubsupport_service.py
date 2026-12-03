@@ -557,7 +557,8 @@ def _anexos_de_campo(raw) -> list:
     return []
 
 
-def _append_interacao_cache(conn, external_id: str, item: dict) -> None:
+def _append_interacao_cache(conn, external_id: str, item: dict) -> bool:
+    """Grava interação no cache. Retorna True se criou mensagem nova; False se só atualizou (replay)."""
     from api.hubsupport.hubsupport_anexos import mesclar_anexos
 
     cur = conn.cursor()
@@ -592,7 +593,7 @@ def _append_interacao_cache(conn, external_id: str, item: dict) -> None:
                 """,
                 (json.dumps(merged, ensure_ascii=False), corpo_final, row[0]),
             )
-            return
+            return False
 
     cur.execute(
         """
@@ -611,6 +612,7 @@ def _append_interacao_cache(conn, external_id: str, item: dict) -> None:
             json.dumps(anexos_novos, ensure_ascii=False),
         ),
     )
+    return True
 
 
 def _listar_interacoes_cache(conn, external_id: str) -> list[dict]:
@@ -979,7 +981,7 @@ def responder_chamado(
             "HubSupport não devolveu interacao_id ao responder %s; usando id local.",
             external_id,
         )
-    _append_interacao_cache(
+    criou = _append_interacao_cache(
         conn,
         external_id,
         {
@@ -1020,7 +1022,14 @@ def responder_chamado(
         """,
         (status_novo, str(preview)[:240], external_id),
     )
-    if status_novo != status_antes and status_novo == "em_atendimento":
+    # Operador DropNexo: e-mail da resposta aqui (webhook repetirá o mesmo interacao_id e não reenvia).
+    if operador and criou:
+        _notificar_resposta_chamado(conn, external_id, nome_autor, corpo)
+    elif (
+        not operador
+        and status_novo != status_antes
+        and status_novo == "em_atendimento"
+    ):
         _notificar_status_chamado(conn, external_id, "em_atendimento")
     _log_api(conn, "responder_chamado", True, external_id, 200)
     return {"ok": True, "external_id": external_id, "anexos": anexos_meta}
@@ -1176,31 +1185,102 @@ def _normalizar_status(val: str | None) -> str | None:
     return s or None
 
 
+def _dados_email_chamado(conn, external_id: str) -> dict[str, Any] | None:
+    """Dados do destinatário (quem abriu) e do chamado para e-mails DropNexo."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT c.protocolo, c.titulo, c.id_tenant,
+               COALESCE(u.nome, ''), COALESCE(u.email, ''),
+               COALESCE(NULLIF(TRIM(t.nome_fantasia), ''), NULLIF(TRIM(t.nome), ''), '')
+        FROM tbl_hubsupport_chamado c
+        JOIN tbl_usuario u ON u.id = c.id_usuario
+        LEFT JOIN tbl_tenant t ON t.id = c.id_tenant
+        WHERE c.external_id = %s
+        """,
+        (external_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    protocolo, titulo, id_tenant, nome, email, conta = row
+    email = (email or "").strip()
+    if "@" not in email:
+        return None
+    return {
+        "protocolo": (protocolo or "").strip() or "—",
+        "titulo": (titulo or "Chamado").strip(),
+        "id_tenant": int(id_tenant) if id_tenant else None,
+        "nome": (nome or "").strip() or "olá",
+        "email": email,
+        "conta": (conta or "").strip(),
+    }
+
+
+def _contexto_rodape_email(base: str) -> dict[str, Any]:
+    from datetime import datetime
+
+    return {
+        "ano": datetime.now().year,
+        "url_politica_privacidade": os.getenv("URL_POLITICA_PRIVACIDADE") or f"{base}/privacidade",
+        "url_politica_interna": os.getenv("URL_POLITICA_INTERNA") or f"{base}/politica-interna",
+        "url_dpo": os.getenv("URL_DPO") or f"{base}/dpo",
+    }
+
+
 def _notificar_status_chamado(conn, external_id: str, status_novo: str) -> None:
     """Avisa quem abriu o chamado. Falha de e-mail não desfaz a atualização do status."""
     try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT c.protocolo, c.titulo, c.id_tenant,
-                   COALESCE(u.nome, ''), COALESCE(u.email, ''),
-                   COALESCE(NULLIF(TRIM(t.nome_fantasia), ''), NULLIF(TRIM(t.nome), ''), '')
-            FROM tbl_hubsupport_chamado c
-            JOIN tbl_usuario u ON u.id = c.id_usuario
-            LEFT JOIN tbl_tenant t ON t.id = c.id_tenant
-            WHERE c.external_id = %s
-            """,
-            (external_id,),
-        )
-        row = cur.fetchone()
-        if not row:
-            return
-        protocolo, titulo, id_tenant, nome, email, conta = row
-        email = (email or "").strip()
-        if "@" not in email:
+        dados = _dados_email_chamado(conn, external_id)
+        if not dados:
             return
         label = STATUS_LABEL.get(status_novo, status_novo.replace("_", " ").capitalize())
-        from datetime import datetime
+        from flask import render_template
+
+        from api.brevo.srotas_brevo import enviar_email
+        from global_utils import obter_base_url
+
+        base = obter_base_url().rstrip("/")
+        link = f"{base}/demandas"
+        prot = dados["protocolo"]
+        assunto = f"Chamado {prot} • {label} • DropNexo"
+        html = render_template(
+            "cadastro/emails/chamado_status.html",
+            titulo_email=assunto,
+            nome_usuario=dados["nome"],
+            nome_conta=dados["conta"],
+            protocolo=prot,
+            titulo_chamado=dados["titulo"],
+            status_label=label,
+            link_chamado=link,
+            **_contexto_rodape_email(base),
+        )
+        ok, _msg, _ = enviar_email(
+            [dados["email"]],
+            assunto,
+            html,
+            tag="dropnexo_chamado_status",
+            dest_meta=[{
+                "email": dados["email"],
+                "id_tenant": dados["id_tenant"],
+                "nome_tenant": dados["conta"],
+            }],
+        )
+        if not ok:
+            logger.warning("E-mail de status do chamado não enviado. protocolo=%s", prot)
+    except Exception:
+        logger.exception("Falha ao notificar status do chamado")
+
+
+def _notificar_resposta_chamado(
+    conn, external_id: str, nome_autor: str, corpo: str
+) -> None:
+    """Avisa quem abriu o chamado que houve uma resposta. Falha de e-mail só no log."""
+    try:
+        dados = _dados_email_chamado(conn, external_id)
+        if not dados:
+            return
+        from html import escape
 
         from flask import render_template
 
@@ -1209,37 +1289,40 @@ def _notificar_status_chamado(conn, external_id: str, status_novo: str) -> None:
 
         base = obter_base_url().rstrip("/")
         link = f"{base}/demandas"
-        prot = (protocolo or "").strip() or "—"
-        assunto = f"Chamado {prot} • {label} • DropNexo"
+        prot = dados["protocolo"]
+        texto = (corpo or "").strip()
+        if not texto or texto == "(anexo)":
+            texto = "Há uma nova mensagem no chamado (com anexo)."
+        corpo_html = escape(texto).replace("\n", "<br>")
+        autor = (nome_autor or "").strip() or "Suporte"
+        assunto = f"Chamado {prot} • Você recebeu uma resposta • DropNexo"
         html = render_template(
-            "cadastro/emails/chamado_status.html",
+            "cadastro/emails/chamado_resposta.html",
             titulo_email=assunto,
-            nome_usuario=(nome or "").strip() or "olá",
-            nome_conta=(conta or "").strip(),
+            nome_usuario=dados["nome"],
+            nome_conta=dados["conta"],
             protocolo=prot,
-            titulo_chamado=(titulo or "Chamado").strip(),
-            status_label=label,
+            titulo_chamado=dados["titulo"],
+            nome_autor=autor,
+            corpo_html=corpo_html,
             link_chamado=link,
-            ano=datetime.now().year,
-            url_politica_privacidade=os.getenv("URL_POLITICA_PRIVACIDADE") or f"{base}/privacidade",
-            url_politica_interna=os.getenv("URL_POLITICA_INTERNA") or f"{base}/politica-interna",
-            url_dpo=os.getenv("URL_DPO") or f"{base}/dpo",
+            **_contexto_rodape_email(base),
         )
         ok, _msg, _ = enviar_email(
-            [email],
+            [dados["email"]],
             assunto,
             html,
-            tag="dropnexo_chamado_status",
+            tag="dropnexo_chamado_resposta",
             dest_meta=[{
-                "email": email,
-                "id_tenant": int(id_tenant) if id_tenant else None,
-                "nome_tenant": (conta or "").strip(),
+                "email": dados["email"],
+                "id_tenant": dados["id_tenant"],
+                "nome_tenant": dados["conta"],
             }],
         )
         if not ok:
-            logger.warning("E-mail de status do chamado não enviado. protocolo=%s", prot)
+            logger.warning("E-mail de resposta do chamado não enviado. protocolo=%s", prot)
     except Exception:
-        logger.exception("Falha ao notificar status do chamado")
+        logger.exception("Falha ao notificar resposta do chamado")
 
 
 def _atualizar_chamado_webhook(
@@ -1250,6 +1333,7 @@ def _atualizar_chamado_webhook(
     protocolo: str | None = None,
     preview: str | None = None,
     preservar_aguardando_suporte: bool = True,
+    notificar_email: bool = True,
 ) -> int:
     cur = conn.cursor()
     novo = _normalizar_status(status)
@@ -1285,7 +1369,7 @@ def _atualizar_chamado_webhook(
         ),
     )
     alterou = cur.rowcount or 0
-    if alterou and novo and novo != anterior:
+    if notificar_email and alterou and novo and novo != anterior:
         _notificar_status_chamado(conn, ext, novo)
     return alterou
 
@@ -1377,24 +1461,30 @@ def processar_webhook(
 
         # Dedup: se já gravamos localmente com o mesmo interacao_id (resposta do operador),
         # _append_interacao_cache só atualiza anexos/corpo — não cria bolha duplicada.
-        _append_interacao_cache(
+        corpo_msg = corpo or "(anexo)"
+        criou = _append_interacao_cache(
             conn,
             ext,
             {
                 "interacao_id": data.get("interacao_id") or data.get("id"),
                 "tipo_autor": "agente",
                 "nome_autor": nome_agente,
-                "corpo": corpo or "(anexo)",
+                "corpo": corpo_msg,
                 "created_at": occurred_at,
                 "anexos": anexos_meta,
             },
         )
+        enviou_resposta = False
+        if criou:
+            _notificar_resposta_chamado(conn, ext, nome_agente, corpo_msg)
+            enviou_resposta = True
         status_wh = (
             data.get("status")
             or data.get("novo_status")
             or data.get("proximo_status")
             or "em_atendimento"
         )
+        # Mesma resposta + mudança de status → só o e-mail da resposta.
         _atualizar_chamado_webhook(
             conn,
             ext,
@@ -1402,12 +1492,14 @@ def processar_webhook(
             protocolo=data.get("protocolo"),
             preview=corpo or (anexos_meta[0].get("nome") if anexos_meta else None),
             preservar_aguardando_suporte=False,
+            notificar_email=not enviou_resposta,
         )
         return {
             "message": "Resposta do suporte registrada.",
             "evento": evento,
             "chamado_external_id": ext,
             "anexos": len(anexos_meta),
+            "email_resposta": enviou_resposta,
         }
 
     if evento in ("chamado.anexo.criado", "chamado.anexo.adicionado", "chamado.anexos.atualizados"):
